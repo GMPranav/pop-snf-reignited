@@ -20,6 +20,47 @@ static int g_jni_screen_width  = 1280;
 static int g_jni_screen_height = 720;
 static int s_jni_debug_mode = 0;
 
+static uint32_t s_device_language_idx = 0;
+static char s_device_language_code[16] = "en";
+
+static const struct {
+    const char *code;
+    uint32_t id;
+} s_languages[] = {
+    {"en", 0},
+    {"fr", 1},
+    {"de", 2},
+    {"it", 3},
+    {"es", 4},
+    {"pt", 5},
+    {"ru", 6},
+    {"ja", 7},
+    {"zh", 8},
+    {"ko", 9},
+    {"ar", 10},
+    {"tr", 11},
+};
+
+void bridge_jni_set_language(const char *lang) {
+    if (!lang || !lang[0]) return;
+    for (size_t i = 0; i < sizeof(s_languages) / sizeof(s_languages[0]); ++i) {
+        if (_stricmp(lang, s_languages[i].code) == 0) {
+            s_device_language_idx = s_languages[i].id;
+            strncpy(s_device_language_code, s_languages[i].code, sizeof(s_device_language_code) - 1);
+            s_device_language_code[sizeof(s_device_language_code) - 1] = '\0';
+            return;
+        }
+    }
+}
+
+const char *bridge_jni_get_language(void) {
+    return s_device_language_code;
+}
+
+uint32_t bridge_jni_get_language_id(void) {
+    return s_device_language_idx;
+}
+
 void bridge_jni_set_debug_mode(int enabled) {
     s_jni_debug_mode = enabled;
 }
@@ -101,7 +142,7 @@ static void ensure_methods_init(void) {
 
     /* Android & Client callbacks */
     register_method_builtin("IsConnectedToNetwork", "()Z", 1, 0, 1, NULL);
-    register_method_builtin("GetDeviceLanguage", "()Ljava/lang/String;", 1, 1, 0, "en");
+    register_method_builtin("GetDeviceLanguage", "()I", 1, 0, s_device_language_idx, NULL);
     register_method_builtin("GetControllerType", "()I", 1, 0, 0, NULL);
     register_method_builtin("GetBuildType", "()I", 1, 0, 0, NULL);
     register_method_builtin("IsZeus", "()Z", 1, 0, 0, NULL);
@@ -140,7 +181,7 @@ static void ensure_methods_init(void) {
     register_method_builtin("GetScreenWidth", "()I", 1, 0, g_jni_screen_width, NULL);
     register_method_builtin("GetScreenHeight", "()I", 1, 0, g_jni_screen_height, NULL);
     register_method_builtin("IsConnected", "()Z", 1, 0, 1, NULL);
-    register_method_builtin("GetLanguage", "()Ljava/lang/String;", 1, 1, 0, "en");
+    register_method_builtin("GetLanguage", "()Ljava/lang/String;", 1, 1, 0, s_device_language_code);
     register_method_builtin("POP2_SetBuildType", "()V", 1, 0, 0, NULL);
     register_method_builtin("POP2_InitMobileSDK", "()Z", 1, 0, 1, NULL);
     register_method_builtin("POP2_SetServerURL", "()V", 1, 0, 0, NULL);
@@ -537,6 +578,7 @@ static uint32_t wrap_jni_CallStaticObjectMethodV(elf32_image_t *img, uint32_t r0
 
     if (strcmp(mname, "getMainActivity") == 0) return 0x45454545;
     if (strcmp(mname, "myLooper") == 0) return 0x4C4C4C4C;
+    if (strcmp(mname, "GetLanguage") == 0) return alloc_guest_string(img, s_device_language_code);
 
     if (m && m->ret_str) {
         return alloc_guest_string(img, m->ret_str);
@@ -579,6 +621,10 @@ static uint32_t wrap_jni_CallStaticIntMethod(elf32_image_t *img, uint32_t r0, ui
             fprintf(stderr, "[TRANSLATOR AUDIO] onPlayMusic(track=%u)\n", r3);
         }
         val = 1;
+    } else if (strcmp(mname, "GetDeviceLanguage") == 0) {
+        val = s_device_language_idx;
+        printf("[TRANSLATOR LOC] GetDeviceLanguage() called -> index %u (%s)\n", val, s_device_language_code);
+        fflush(stdout);
     }
 
     if (s_jni_debug_mode) {
@@ -697,6 +743,8 @@ static uint32_t wrap_jni_GetJavaVM(elf32_image_t *img, uint32_t r0, uint32_t r1,
     if (dst) {
         uint32_t vm = FAKE_VM_ADDR;
         memcpy(dst, &vm, 4);
+        printf("[JNI] (*env)->GetJavaVM(dst=0x%08X) -> vm=0x%08X\n", r1, vm);
+        fflush(stdout);
     }
     return 0;
 }
@@ -706,6 +754,8 @@ static uint32_t wrap_jvm_GetEnv(elf32_image_t *img, uint32_t r0, uint32_t r1, ui
     if (dst) {
         uint32_t env = FAKE_ENV_ADDR;
         memcpy(dst, &env, 4);
+        printf("[JNI] (*vm)->GetEnv(dst=0x%08X) -> env=0x%08X\n", r1, env);
+        fflush(stdout);
     }
     return 0;
 }
@@ -898,14 +948,22 @@ void bridge_jni_setup(elf32_image_t *img) {
     write32(img->mem + FAKE_ENV_ADDR + 0x190, t_GetIntField);       // GetIntField
     write32(img->mem + FAKE_ENV_ADDR + 0x198, t_GetFloatField);     // GetFloatField
     write32(img->mem + FAKE_ENV_ADDR + 0x1C4, t_GetStaticMethodID);
-    write32(img->mem + FAKE_ENV_ADDR + 0x1CC, t_CallStaticObjectV);  // CallStaticObjectMethodV
-    write32(img->mem + FAKE_ENV_ADDR + 0x1D8, t_CallStaticBool);     // CallStaticBooleanMethodV
-    write32(img->mem + FAKE_ENV_ADDR + 0x208, t_CallStaticInt);      // CallStaticIntMethodV
+    write32(img->mem + FAKE_ENV_ADDR + 0x1C8, t_CallStaticObjectV);  // CallStaticObjectMethod
+    write32(img->mem + FAKE_ENV_ADDR + 0x1CC, t_CallStaticObjectV);  // CallStaticObjectMethodA
+    write32(img->mem + FAKE_ENV_ADDR + 0x1D0, t_CallStaticObjectV);  // CallStaticObjectMethodV
+    write32(img->mem + FAKE_ENV_ADDR + 0x1D4, t_CallStaticBool);     // CallStaticBooleanMethod
+    write32(img->mem + FAKE_ENV_ADDR + 0x1D8, t_CallStaticBool);     // CallStaticBooleanMethodA
+    write32(img->mem + FAKE_ENV_ADDR + 0x1DC, t_CallStaticBool);     // CallStaticBooleanMethodV
+    write32(img->mem + FAKE_ENV_ADDR + 0x204, t_CallStaticInt);      // CallStaticIntMethod
+    write32(img->mem + FAKE_ENV_ADDR + 0x208, t_CallStaticInt);      // CallStaticIntMethodA
+    write32(img->mem + FAKE_ENV_ADDR + 0x20C, t_CallStaticInt);      // CallStaticIntMethodV
     write32(img->mem + FAKE_ENV_ADDR + 0x21C, t_CallStaticLongV);
     write32(img->mem + FAKE_ENV_ADDR + 0x220, t_CallStaticFloatV);
     write32(img->mem + FAKE_ENV_ADDR + 0x228, t_CallStaticDouble);
     write32(img->mem + FAKE_ENV_ADDR + 0x22C, t_CallStaticDoubleV);
+    write32(img->mem + FAKE_ENV_ADDR + 0x234, t_CallStaticVoidV);
     write32(img->mem + FAKE_ENV_ADDR + 0x238, t_CallStaticVoidV);
+    write32(img->mem + FAKE_ENV_ADDR + 0x23C, t_CallStaticVoidV);
     write32(img->mem + FAKE_ENV_ADDR + 0x240, t_GetStaticFieldID);     // GetStaticFieldID
     write32(img->mem + FAKE_ENV_ADDR + 0x244, t_GetStaticObjectField); // GetStaticObjectField
     write32(img->mem + FAKE_ENV_ADDR + 0x29C, t_NewStringUTF);
@@ -915,11 +973,13 @@ void bridge_jni_setup(elf32_image_t *img) {
     write32(img->mem + FAKE_ENV_ADDR + 0x2AC, t_ret0);          // GetArrayLength
     write32(img->mem + FAKE_ENV_ADDR + 0x2B4, t_ret0);          // GetObjectArrayElement
     write32(img->mem + FAKE_ENV_ADDR + 0x35C, t_RegisterNatives);
-    write32(img->mem + FAKE_ENV_ADDR + 0x364, t_ret0);          // UnregisterNatives
-    write32(img->mem + FAKE_ENV_ADDR + 0x368, t_ret0);          // MonitorEnter
-    write32(img->mem + FAKE_ENV_ADDR + 0x36C, t_ret0);       // MonitorExit  → no-op
-    write32(img->mem + FAKE_ENV_ADDR + 0x370, t_GetJavaVM);  // GetJavaVM    → correct slot
-    write32(img->mem + FAKE_ENV_ADDR + 0x374, t_GetStringRegion);
+    write32(img->mem + FAKE_ENV_ADDR + 0x360, t_ret0);          // UnregisterNatives
+    write32(img->mem + FAKE_ENV_ADDR + 0x364, t_ret0);          // MonitorEnter
+    write32(img->mem + FAKE_ENV_ADDR + 0x368, t_ret0);          // MonitorExit
+    write32(img->mem + FAKE_ENV_ADDR + 0x36C, t_GetJavaVM);     // GetJavaVM (standard JNI slot 0x36C)
+    write32(img->mem + FAKE_ENV_ADDR + 0x370, t_GetJavaVM);     // GetJavaVM fallback (also standard GetStringRegion)
+    write32(img->mem + FAKE_ENV_ADDR + 0x374, t_GetStringRegion); // GetStringUTFRegion
+    write32(img->mem + FAKE_ENV_ADDR + 0x390, t_ExceptionCheck);
     write32(img->mem + FAKE_ENV_ADDR + 0x3A4, t_ExceptionCheck);
 
     /* JNI 1.4 NIO direct-buffer support (needed for engineOnTouchesChange) */

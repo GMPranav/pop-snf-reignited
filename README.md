@@ -67,6 +67,7 @@ The port includes a dedicated, nostalgic configuration utility inspired by the l
 
 - **1-Click APK Asset Extractor**: Drop your original Android `.apk` file into the launcher to extract `libS3DClient.so`, `S3DMain.stk`, and the Android Ubisoft startup splash in under 1 second.
 - **Graphics Options**:
+  - **Full Localization (12 Languages)**: Switch in-game language for menus, subtitles, HUD, and achievements directly in the Launcher, via `game/config.ini` (`Language = es`), or via CLI flag (`--lang <code>`). Supports English (`en`), Spanish (`es`), French (`fr`), German (`de`), Italian (`it`), Portuguese (`pt`), Russian (`ru`), Japanese (`ja`), Chinese (`zh`), Korean (`ko`), Arabic (`ar`), and Turkish (`tr`).
   - Native 16:9 widescreen resolutions from 720p up to **4K UHD (3840x2160)**.
   - Borderless Fullscreen and Vertical Sync (**VSync**) to eliminate screen tearing.
   - Configurable **Frame Rate Limiter** (30, 60 FPS recommended, 120, 144, 165, 240, or Unlimited).
@@ -156,6 +157,9 @@ If you haven't extracted your assets yet, the launcher will prompt you to select
 ```powershell
 # Standard production run (clean, silent, high-performance):
 .\game\PoPSnF_Reignited.exe
+
+# Override display language on demand (e.g. Spanish, French, German):
+.\game\PoPSnF_Reignited.exe --lang es
 
 # Or enable runtime debug diagnostics & telemetry on demand:
 .\game\PoPSnF_Reignited.exe --debug

@@ -28,6 +28,9 @@ const char* get_pad_name(int pad_btn);
 #define PAD_BIND_RT 26 /* Right analog trigger (SDL_CONTROLLER_AXIS_TRIGGERRIGHT) */
 
 struct GameConfig {
+    // Game & Localization Settings
+    char language[16] = "en";   // en, fr, de, it, es, pt, ru, ja, zh, ko, ar, tr
+
     // Graphics Settings
     int width = 1280;
     int height = 720;

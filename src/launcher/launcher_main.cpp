@@ -1068,6 +1068,44 @@ int main(int argc, char *argv[]) {
                     ImGui::Spacing();
                     ImGui::BeginChild("GraphicsChild", ImVec2(660, 420), true);
 
+                    // Game Language Dropdown
+                    ImGui::Text("Game Language:");
+                    const char *lang_names[] = {
+                        "English [en]",
+                        "Spanish [es]",
+                        "French [fr]",
+                        "German [de]",
+                        "Italian [it]",
+                        "Portuguese [pt]",
+                        "Russian [ru]",
+                        "Japanese [ja]",
+                        "Chinese [zh]",
+                        "Korean [ko]",
+                        "Arabic [ar]",
+                        "Turkish [tr]"
+                    };
+                    const char *lang_codes[] = {
+                        "en", "es", "fr", "de", "it", "pt",
+                        "ru", "ja", "zh", "ko", "ar", "tr"
+                    };
+                    int cur_lang_idx = 0;
+                    for (int i = 0; i < 12; ++i) {
+                        if (_stricmp(temp_cfg.language, lang_codes[i]) == 0) {
+                            cur_lang_idx = i;
+                            break;
+                        }
+                    }
+                    ImGui::SetNextItemWidth(340);
+                    if (ImGui::Combo("##Language", &cur_lang_idx, lang_names, 12)) {
+                        strncpy(temp_cfg.language, lang_codes[cur_lang_idx], sizeof(temp_cfg.language) - 1);
+                        temp_cfg.language[sizeof(temp_cfg.language) - 1] = '\0';
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("Selects the in-game display language for menus, subtitles, HUD, and achievements.");
+                    }
+
+                    ImGui::Spacing();
+
                     // Screen Resolution Dropdown
                     ImGui::Text("Screen Resolution:");
                     const char *resolutions[] = {

@@ -11,6 +11,7 @@ cd "SnF PC Port"
 ## Get the Toolchain
 Not committed to the repository:
 ```powershell
+# (or put both in one shared folder for all the ports and set the CPP_DEPS_DIR environment variable to it: build.ps1 / build.bat look in tools/ first, then there, then PATH)
 # Download portable w64devkit and portable CMake, unzip into:
 tools/w64devkit/
 tools/cmake/

@@ -679,6 +679,8 @@ static uint32_t s_sym_engineInitialize = 0;
 static uint32_t s_sym_engineRunOneFrame = 0;
 static uint32_t s_sym_engineDidPassFirstFrame = 0;
 static uint32_t s_sym_engineSetSystemVersion = 0;
+static uint32_t s_sym_engineSetSystemLanguage = 0;
+static uint32_t s_sym_S3DClient_Android_SetSystemLanguage = 0;
 static uint32_t s_sym_engineSetDirectories = 0;
 static uint32_t s_sym_enginePause = 0;
 static uint32_t s_sym_engineSurfaceCreated = 0;
@@ -977,12 +979,15 @@ int main(int argc, char *argv[]) {
     int key_action2_code = 0;
     const char *key_action2_name = NULL;
     bool is_level1_play = false;
+    const char *cli_lang = NULL;
 
     int auto_screenshot_interval = 0;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
             max_frames = atoi(argv[++i]);
+        } else if ((strcmp(argv[i], "--lang") == 0 || strcmp(argv[i], "--language") == 0) && i + 1 < argc) {
+            cli_lang = argv[++i];
         } else if (strcmp(argv[i], "--screenshot-interval") == 0 && i + 1 < argc) {
             auto_screenshot_interval = atoi(argv[++i]);
         } else if ((strcmp(argv[i], "--tap-frame") == 0 || strcmp(argv[i], "--tap") == 0) && i + 1 < argc) {
@@ -1152,6 +1157,11 @@ int main(int argc, char *argv[]) {
     }
 
     g_config.load("config.ini");
+    if (cli_lang && cli_lang[0]) {
+        strncpy(g_config.language, cli_lang, sizeof(g_config.language) - 1);
+        g_config.language[sizeof(g_config.language) - 1] = '\0';
+    }
+    bridge_jni_set_language(g_config.language);
     soft_mods_config_t sm_cfg = {};
     sm_cfg.clean_main_menu = g_config.mod_clean_main_menu;
     sm_cfg.clean_shop = g_config.mod_clean_shop;
@@ -1438,6 +1448,8 @@ int main(int argc, char *argv[]) {
     s_sym_engineRunOneFrame         = elf32_lookup_symbol(img, "Java_com_ubisoft_pop2_S3DRenderer_engineRunOneFrame");
     s_sym_engineDidPassFirstFrame    = elf32_lookup_symbol(img, "Java_com_ubisoft_pop2_S3DRenderer_engineDidPassFirstFrame");
     s_sym_engineSetSystemVersion    = elf32_lookup_symbol(img, "Java_com_ubisoft_pop2_S3DRenderer_engineSetSystemVersion");
+    s_sym_engineSetSystemLanguage   = elf32_lookup_symbol(img, "Java_com_ubisoft_pop2_S3DRenderer_engineSetSystemLanguage");
+    s_sym_S3DClient_Android_SetSystemLanguage = elf32_lookup_symbol(img, "S3DClient_Android_SetSystemLanguage");
     s_sym_engineSetDirectories      = elf32_lookup_symbol(img, "Java_com_ubisoft_pop2_S3DRenderer_engineSetDirectories");
     s_sym_enginePause               = elf32_lookup_symbol(img, "Java_com_ubisoft_pop2_S3DRenderer_enginePause");
     s_sym_engineSurfaceCreated      = elf32_lookup_symbol(img, "Java_com_ubisoft_pop2_S3DRenderer_engineOnSurfaceCreated");
@@ -1554,6 +1566,8 @@ int main(int argc, char *argv[]) {
     // System version and path metadata buffers
     strcpy((char*)(img->mem + STR_VER_ADDR), "v.1.0-pc");
     strcpy((char*)(img->mem + STR_DIR_ADDR), ".");
+    strcpy((char*)(img->mem + STR_LANG_ADDR), g_config.language);
+    strcpy((char*)(img->mem + CSTR_LANG_ADDR), g_config.language);
 
     // Create Dynarmic ARMv7 JIT
     if (g_debug_mode) {

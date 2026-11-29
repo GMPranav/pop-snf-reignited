@@ -2,7 +2,13 @@
 setlocal
 
 set SCRIPT_DIR=%~dp0
-set PATH=%SCRIPT_DIR%tools\w64devkit\bin;%SCRIPT_DIR%tools\cmake\bin;%PATH%
+rem C++ toolchain (w64devkit = gcc, cmake): the project's own tools\, then the shared folder named by CPP_DEPS_DIR, then PATH.
+set DEV_PATH=
+if exist "%SCRIPT_DIR%tools\w64devkit\bin" set DEV_PATH=%DEV_PATH%%SCRIPT_DIR%tools\w64devkit\bin;
+if exist "%SCRIPT_DIR%tools\cmake\bin" set DEV_PATH=%DEV_PATH%%SCRIPT_DIR%tools\cmake\bin;
+if defined CPP_DEPS_DIR if exist "%CPP_DEPS_DIR%\w64devkit\bin" set DEV_PATH=%DEV_PATH%%CPP_DEPS_DIR%\w64devkit\bin;
+if defined CPP_DEPS_DIR if exist "%CPP_DEPS_DIR%\cmake\bin" set DEV_PATH=%DEV_PATH%%CPP_DEPS_DIR%\cmake\bin;
+set PATH=%DEV_PATH%%PATH%
 
 set DEBUG_FLAG=OFF
 set BUILD_TYPE=Release

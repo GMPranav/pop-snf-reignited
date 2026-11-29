@@ -4,7 +4,15 @@ param(
 )
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$env:PATH = "$scriptDir\tools\w64devkit\bin;$scriptDir\tools\cmake\bin;" + $env:PATH
+# C++ toolchain (w64devkit = gcc, cmake): the project's own tools\, then the shared folder named by CPP_DEPS_DIR (w64devkit\ and cmake\ inside it), then PATH.
+$toolDirs = @()
+foreach ($toolRoot in @("$scriptDir\tools", $env:CPP_DEPS_DIR)) {
+    if (-not $toolRoot) { continue }
+    foreach ($sub in 'w64devkit', 'cmake') {
+        if (Test-Path "$toolRoot\$sub\bin") { $toolDirs += "$toolRoot\$sub\bin" }
+    }
+}
+if ($toolDirs.Count -gt 0) { $env:PATH = ($toolDirs -join ';') + ';' + $env:PATH }
 
 $debugFlag = "OFF"
 $buildType = "Release"

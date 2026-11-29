@@ -18,6 +18,8 @@ static void trim(char *s) {
 }
 
 void GameConfig::reset_to_defaults() {
+    strncpy(language, "en", sizeof(language) - 1);
+    language[sizeof(language) - 1] = '\0';
     width = 1280;
     height = 720;
     fullscreen = false;
@@ -162,6 +164,14 @@ bool GameConfig::load(const char *path) {
         trim(key);
         trim(val);
 
+        if (strcmp(section, "Game") == 0 || strcmp(section, "General") == 0 || strcmp(section, "") == 0) {
+            if (strcmp(key, "Language") == 0 || strcmp(key, "lang") == 0) {
+                strncpy(language, val, sizeof(language) - 1);
+                language[sizeof(language) - 1] = '\0';
+                for (char *p = language; *p; ++p) *p = (char)tolower((unsigned char)*p);
+            }
+        }
+
         if (strcmp(section, "Graphics") == 0) {
             if (strcmp(key, "Width") == 0) width = atoi(val);
             else if (strcmp(key, "Height") == 0) height = atoi(val);
@@ -175,6 +185,11 @@ bool GameConfig::load(const char *path) {
             else if (strcmp(key, "MSAA") == 0) msaa = atoi(val);
             else if (strcmp(key, "Anisotropic") == 0) anisotropic = atoi(val);
             else if (strcmp(key, "GPUPreference") == 0 || strcmp(key, "GpuPreference") == 0) gpu_preference = atoi(val);
+            else if (strcmp(key, "Language") == 0 || strcmp(key, "lang") == 0) {
+                strncpy(language, val, sizeof(language) - 1);
+                language[sizeof(language) - 1] = '\0';
+                for (char *p = language; *p; ++p) *p = (char)tolower((unsigned char)*p);
+            }
         } else if (strcmp(section, "Keyboard") == 0) {
             if (strcmp(key, "KeyUp") == 0) key_up = parse_bind_value(val);
             else if (strcmp(key, "KeyDown") == 0) key_down = parse_bind_value(val);
@@ -236,8 +251,8 @@ bool GameConfig::load(const char *path) {
     if (anisotropic > 16) anisotropic = 16;
     if (gpu_preference == -1) gpu_preference = get_system_gpu_topology().recommended_preference;
 
-    printf("[Config] Loaded %s (%dx%d, Fullscreen=%d, VSync=%d, FPSLimit=%d, MSAA=%dx, AF=%dx)\n",
-           path, width, height, (int)fullscreen, (int)vsync, fps_limit, msaa, anisotropic);
+    printf("[Config] Loaded %s (%dx%d, Fullscreen=%d, VSync=%d, FPSLimit=%d, MSAA=%dx, AF=%dx, Language=%s)\n",
+           path, width, height, (int)fullscreen, (int)vsync, fps_limit, msaa, anisotropic, language);
     return true;
 }
 
@@ -249,6 +264,9 @@ bool GameConfig::save(const char *path) const {
     }
 
     fprintf(f, "; Prince of Persia: Shadow and the Flame - Reignited Configuration\n\n");
+
+    fprintf(f, "[Game]\n");
+    fprintf(f, "Language = %s\n\n", language[0] ? language : "en");
 
     fprintf(f, "[Graphics]\n");
     fprintf(f, "Width = %d\n", width);
