@@ -7,6 +7,9 @@
 #ifndef GL_CLAMP_TO_EDGE
 #define GL_CLAMP_TO_EDGE 0x812F
 #endif
+#ifndef GL_GENERATE_MIPMAP
+#define GL_GENERATE_MIPMAP 0x8191
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -17,6 +20,8 @@
 #include <atomic>
 #include <mutex>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <sys/stat.h>
 #include <ctime>
 
@@ -54,18 +59,28 @@ static void init_app_dir() {
 
 enum ViewState {
     VIEW_MAIN,
-    VIEW_SETTINGS,
-    VIEW_EXTRACTING
+    VIEW_SETTINGS
 };
 
+enum SettingsTab { TAB_GRAPHICS, TAB_CONTROLS, TAB_MODS, TAB_SAVE, TAB_COUNT };
+
+// Layout size of the window, before display scaling
+static const float LAYOUT_W = 750.0f;
+static const float LAYOUT_H = 510.0f;
+static float s_ui_scale = 1.0f;
+static float sf(float v) { return v * s_ui_scale; }
+static ImVec2 sv(float x, float y) { return ImVec2(sf(x), sf(y)); }
+
 static ViewState s_view = VIEW_MAIN;
-static int s_settings_tab = 0; // Active settings tab index (0=Graphics, 1=Controls, 2=Save Data, 3=Enhancements)
+static int s_settings_tab = TAB_GRAPHICS;
 static bool s_open_reset_confirm = false;
 static uint32_t s_reset_toast_ticks = 0;
 
 // Textures
 static GLuint s_tex_hero = 0;
 static GLuint s_tex_logo = 0;
+static int s_tex_w = 0, s_tex_h = 0;            // size of the texture loaded last
+static float s_hero_aspect = 1.6f;
 
 // Extraction State
 static std::atomic<float> s_extract_progress(0.0f);
@@ -74,6 +89,8 @@ static std::mutex s_extract_mutex;
 static std::atomic<bool> s_extract_done(false);
 static std::atomic<bool> s_extract_success(false);
 static std::thread s_extract_thread;
+static bool s_extracting = false;
+static std::string s_status_line;               // result of the last extraction, shown above the buttons of the main page
 
 // Control Binding State
 static int s_rebinding_action = -1; // -1 = none
@@ -82,9 +99,6 @@ static bool s_rebinding_is_sec = false;
 static uint32_t s_rebinding_start_ticks = 0;
 
 // Dolphin-style Escape Handling & Rebind Timing
-// True while the Controls tab was shown last frame (undo/redo only tracks key binds)
-static bool s_on_controls_tab = false;
-static bool s_on_controls_tab_next = false;
 static bool s_escape_held = false;
 static uint32_t s_escape_hold_start = 0;
 static uint32_t s_last_escape_tap = 0;
@@ -239,11 +253,15 @@ static GLuint load_gl_texture_from_mem(const unsigned char *data_buf, size_t dat
     unsigned char *data = stbi_load_from_memory(data_buf, (int)data_len, &w, &h, &comp, 4);
     if (!data) return 0;
 
+    s_tex_w = w;
+    s_tex_h = h;
+
     GLuint tex_id = 0;
     glGenTextures(1, &tex_id);
     glBindTexture(GL_TEXTURE_2D, tex_id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
@@ -259,34 +277,16 @@ static GLuint load_gl_texture(const char *filename) {
         return load_gl_texture_from_mem(s_embedded_logo_png, s_embedded_logo_png_len);
     }
 
+    // A picture on disk replaces the embedded artwork
     std::string path = find_asset_file(filename);
     if (!path.empty()) {
-        int w, h, comp;
-        unsigned char *data = stbi_load(path.c_str(), &w, &h, &comp, 4);
-        if (data) {
-            GLuint tex_id = 0;
-            glGenTextures(1, &tex_id);
-            glBindTexture(GL_TEXTURE_2D, tex_id);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
-            glBindTexture(GL_TEXTURE_2D, 0);
-            stbi_image_free(data);
-            return tex_id;
-        }
+        std::ifstream file(path, std::ios::binary);
+        std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        GLuint tex_id = load_gl_texture_from_mem((const unsigned char *)bytes.data(), bytes.size());
+        if (tex_id) return tex_id;
     }
 
-    // Fallback to embedded standalone assets
-    if (strstr(filename, "hero")) {
-        return load_gl_texture_from_mem(s_embedded_hero_jpg, s_embedded_hero_jpg_len);
-    }
-    if (strstr(filename, "logo")) {
-        return load_gl_texture_from_mem(s_embedded_logo_png, s_embedded_logo_png_len);
-    }
-
-    return 0;
+    return load_gl_texture_from_mem(s_embedded_hero_jpg, s_embedded_hero_jpg_len);
 }
 
 static void set_app_icon(SDL_Window *window) {
@@ -339,12 +339,13 @@ static void start_extraction(const std::string &apk_path) {
     }
     s_extract_done = false;
     s_extract_success = false;
-    s_view = VIEW_EXTRACTING;
+    s_view = VIEW_MAIN;
 
     if (s_extract_thread.joinable()) {
         s_extract_thread.join();
     }
 
+    s_extracting = true;
     std::string target = s_app_dir;
     s_extract_thread = std::thread([apk_path, target]() {
         bool ok = extract_apk_to_dir(apk_path.c_str(), target.c_str(), [](float p, const char *msg) {
@@ -561,86 +562,611 @@ static bool delete_save_data() {
     return deleted_any;
 }
 
-// Draw the nostalgic PoP 2008 segmented progress bar matching Loading.png
-static void draw_segmented_progress_bar(float progress, float width, float height) {
-    ImDrawList *draw = ImGui::GetWindowDrawList();
-    ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ImVec2 p1 = ImVec2(p0.x + width, p0.y + height);
-
-    // Frame border / dark track
-    draw->AddRectFilled(p0, p1, IM_COL32(10, 14, 22, 240), 2.0f);
-    draw->AddRect(p0, p1, IM_COL32(80, 95, 120, 255), 2.0f, 0, 1.5f);
-
-    const int total_segments = 38;
-    float pad = 3.0f;
-    float total_seg_w = width - (pad * 2.0f);
-    float seg_gap = 2.0f;
-    float seg_w = (total_seg_w - (total_segments - 1) * seg_gap) / (float)total_segments;
-    float seg_h = height - (pad * 2.0f);
-
-    int active_segments = (int)(progress * (float)total_segments + 0.5f);
-    if (active_segments > total_segments) active_segments = total_segments;
-
-    for (int i = 0; i < total_segments; ++i) {
-        float x_left = p0.x + pad + i * (seg_w + seg_gap);
-        float x_right = x_left + seg_w;
-        float y_top = p0.y + pad;
-        float y_bot = y_top + seg_h;
-
-        if (i < active_segments) {
-            // Glowing cyan/azure segment
-            draw->AddRectFilled(ImVec2(x_left, y_top), ImVec2(x_right, y_bot), IM_COL32(56, 189, 248, 255), 1.0f);
-            draw->AddRectFilled(ImVec2(x_left, y_top), ImVec2(x_right, y_top + seg_h * 0.4f), IM_COL32(186, 230, 253, 180), 1.0f);
-        } else {
-            // Empty segment slot
-            draw->AddRectFilled(ImVec2(x_left, y_top), ImVec2(x_right, y_bot), IM_COL32(20, 26, 38, 200), 1.0f);
-        }
-    }
-
-    ImGui::Dummy(ImVec2(width, height));
-}
-
-static void apply_pop2008_style() {
+// Flat dark buttons with a thin grey frame on the artwork, like the launcher of the original Prince of Persia (2008)
+static void apply_pop_style() {
     ImGuiStyle &style = ImGui::GetStyle();
-    style.WindowRounding = 0.0f;
-    style.FrameRounding = 2.0f;
-    style.PopupRounding = 4.0f;
-    style.ScrollbarRounding = 2.0f;
-    style.GrabRounding = 2.0f;
-    style.TabRounding = 2.0f;
+    ImVec4 *colors = style.Colors;
 
+    style.WindowRounding = 0.0f;
+    style.FrameRounding = 0.0f;
+    style.PopupRounding = 0.0f;
+    style.ScrollbarRounding = 0.0f;
+    style.GrabRounding = 0.0f;
+    style.TabRounding = 0.0f;
     style.WindowBorderSize = 0.0f;
     style.FrameBorderSize = 1.0f;
     style.PopupBorderSize = 1.0f;
+    style.WindowPadding = ImVec2(10, 8);
+    style.FramePadding = ImVec2(8, 3);
+    style.ItemSpacing = ImVec2(10, 8);
+    style.ItemInnerSpacing = ImVec2(8, 4);
+    style.CellPadding = ImVec2(4, 1);
+    style.ScaleAllSizes(s_ui_scale);
+    style.WindowBorderSize = style.PopupBorderSize;
 
-    style.ItemSpacing = ImVec2(10.0f, 8.0f);
-    style.FramePadding = ImVec2(10.0f, 6.0f);
+    colors[ImGuiCol_Text]                  = ImVec4(1.00f, 1.00f, 1.00f, 1.00f);
+    colors[ImGuiCol_TextDisabled]          = ImVec4(0.72f, 0.70f, 0.68f, 1.00f);
+    colors[ImGuiCol_WindowBg]              = ImVec4(0.00f, 0.00f, 0.00f, 1.00f);
+    colors[ImGuiCol_ChildBg]               = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
+    colors[ImGuiCol_PopupBg]               = ImVec4(0.08f, 0.08f, 0.08f, 0.98f);
+    colors[ImGuiCol_Border]                = ImVec4(0.31f, 0.31f, 0.31f, 1.00f);
+    colors[ImGuiCol_BorderShadow]          = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
+    colors[ImGuiCol_FrameBg]               = ImVec4(0.08f, 0.08f, 0.08f, 1.00f);
+    colors[ImGuiCol_FrameBgHovered]        = ImVec4(0.18f, 0.18f, 0.18f, 1.00f);
+    colors[ImGuiCol_FrameBgActive]         = ImVec4(0.24f, 0.24f, 0.24f, 1.00f);
+    colors[ImGuiCol_TitleBg]               = ImVec4(0.07f, 0.07f, 0.07f, 1.00f);
+    colors[ImGuiCol_TitleBgActive]         = ImVec4(0.16f, 0.16f, 0.16f, 1.00f);
+    colors[ImGuiCol_CheckboxSelectedBg]    = ImVec4(0.08f, 0.08f, 0.08f, 1.00f);
+    colors[ImGuiCol_ModalWindowDimBg]      = ImVec4(0.00f, 0.00f, 0.00f, 0.65f);
+    colors[ImGuiCol_CheckMark]             = ImVec4(1.00f, 1.00f, 1.00f, 1.00f);
+    colors[ImGuiCol_Button]                = ImVec4(0.094f, 0.094f, 0.094f, 1.00f);
+    colors[ImGuiCol_ButtonHovered]         = ImVec4(0.176f, 0.176f, 0.176f, 1.00f);
+    colors[ImGuiCol_ButtonActive]          = ImVec4(0.235f, 0.235f, 0.235f, 1.00f);
+    colors[ImGuiCol_Header]                = ImVec4(0.20f, 0.20f, 0.20f, 1.00f);
+    colors[ImGuiCol_HeaderHovered]         = ImVec4(0.28f, 0.28f, 0.28f, 1.00f);
+    colors[ImGuiCol_HeaderActive]          = ImVec4(0.34f, 0.34f, 0.34f, 1.00f);
+    colors[ImGuiCol_Separator]             = ImVec4(0.31f, 0.31f, 0.31f, 0.65f);
+    colors[ImGuiCol_PlotHistogram]         = ImVec4(0.35f, 0.67f, 0.86f, 1.00f);
+    colors[ImGuiCol_TableHeaderBg]         = ImVec4(0.09f, 0.09f, 0.09f, 0.95f);
+    colors[ImGuiCol_TableBorderStrong]     = ImVec4(0.31f, 0.31f, 0.31f, 1.00f);
+    colors[ImGuiCol_TableBorderLight]      = ImVec4(0.31f, 0.31f, 0.31f, 0.65f);
+    colors[ImGuiCol_TableRowBg]            = ImVec4(0.00f, 0.00f, 0.00f, 0.45f);
+    colors[ImGuiCol_TableRowBgAlt]         = ImVec4(0.00f, 0.00f, 0.00f, 0.60f);
+}
 
-    ImVec4 *colors = style.Colors;
-    colors[ImGuiCol_WindowBg]             = ImVec4(0.08f, 0.09f, 0.11f, 0.95f);
-    colors[ImGuiCol_Border]               = ImVec4(0.35f, 0.40f, 0.48f, 0.80f);
-    colors[ImGuiCol_BorderShadow]         = ImVec4(0.00f, 0.00f, 0.00f, 0.50f);
-    colors[ImGuiCol_FrameBg]              = ImVec4(0.12f, 0.14f, 0.18f, 0.90f);
-    colors[ImGuiCol_FrameBgHovered]       = ImVec4(0.20f, 0.24f, 0.30f, 1.00f);
-    colors[ImGuiCol_FrameBgActive]        = ImVec4(0.25f, 0.30f, 0.38f, 1.00f);
-    colors[ImGuiCol_TitleBg]              = ImVec4(0.10f, 0.12f, 0.15f, 1.00f);
-    colors[ImGuiCol_TitleBgActive]        = ImVec4(0.16f, 0.19f, 0.24f, 1.00f);
-    colors[ImGuiCol_Button]               = ImVec4(0.16f, 0.18f, 0.22f, 0.95f);
-    colors[ImGuiCol_ButtonHovered]        = ImVec4(0.28f, 0.34f, 0.44f, 1.00f);
-    colors[ImGuiCol_ButtonActive]         = ImVec4(0.14f, 0.45f, 0.70f, 1.00f);
-    colors[ImGuiCol_Header]               = ImVec4(0.22f, 0.26f, 0.34f, 1.00f);
-    colors[ImGuiCol_HeaderHovered]        = ImVec4(0.30f, 0.36f, 0.46f, 1.00f);
-    colors[ImGuiCol_HeaderActive]         = ImVec4(0.18f, 0.48f, 0.75f, 1.00f);
-    colors[ImGuiCol_CheckMark]            = ImVec4(0.35f, 0.75f, 1.00f, 1.00f);
-    colors[ImGuiCol_SliderGrab]           = ImVec4(0.35f, 0.75f, 1.00f, 1.00f);
-    colors[ImGuiCol_SliderGrabActive]     = ImVec4(0.55f, 0.85f, 1.00f, 1.00f);
-    colors[ImGuiCol_Tab]                  = ImVec4(0.14f, 0.16f, 0.20f, 1.00f);
-    colors[ImGuiCol_TabHovered]           = ImVec4(0.28f, 0.34f, 0.44f, 1.00f);
-    colors[ImGuiCol_TabActive]            = ImVec4(0.22f, 0.26f, 0.34f, 1.00f);
-    colors[ImGuiCol_TabUnfocused]         = ImVec4(0.12f, 0.14f, 0.18f, 1.00f);
-    colors[ImGuiCol_TabUnfocusedActive]  = ImVec4(0.18f, 0.22f, 0.28f, 1.00f);
-    colors[ImGuiCol_Text]                 = ImVec4(0.92f, 0.94f, 0.96f, 1.00f);
-    colors[ImGuiCol_TextDisabled]         = ImVec4(0.50f, 0.55f, 0.60f, 1.00f);
+// ------------------------------------------------------------------------------------------------
+// Artwork: one picture and the logo serve every page; each page crops, darkens and places them
+// ------------------------------------------------------------------------------------------------
+
+// The picture fills the rectangle (layout coordinates), cropped evenly left and right (or at the bottom)
+static void draw_hero(ImDrawList *dl, float x, float y, float w, float h) {
+    if (!s_tex_hero) return;
+    const float aspect = w / h;
+    ImVec2 uv0(0, 0), uv1(1, 1);
+    if (s_hero_aspect > aspect) {
+        const float cut = (1.0f - aspect / s_hero_aspect) * 0.5f;
+        uv0.x = cut;
+        uv1.x = 1.0f - cut;
+    } else {
+        uv1.y = s_hero_aspect / aspect;
+    }
+    dl->AddImage((ImTextureID)(intptr_t)s_tex_hero, sv(x, y), sv(x + w, y + h), uv0, uv1);
+}
+
+// The logo (2:1) with a drop shadow
+static void draw_logo(ImDrawList *dl, float x, float y, float w) {
+    if (!s_tex_logo) return;
+    const ImTextureID tex = (ImTextureID)(intptr_t)s_tex_logo;
+    const float h = w * 0.5f;
+    for (int i = 1; i <= 3; ++i) {
+        dl->AddImage(tex, sv(x + i, y + i * 1.5f), sv(x + w + i, y + h + i * 1.5f),
+                     ImVec2(0, 0), ImVec2(1, 1), IM_COL32(0, 0, 0, 90));
+    }
+    dl->AddImage(tex, sv(x, y), sv(x + w, y + h));
+}
+
+// Text with the drop shadow the artwork needs, centred on cx (layout coordinates)
+static void shadow_text_centered(ImDrawList *dl, float cx, float y, const char *text) {
+    const ImVec2 sz = ImGui::CalcTextSize(text);
+    const ImVec2 pos((float)(int)(sf(cx) - sz.x * 0.5f), (float)(int)sf(y));
+    const float off = sf(1.0f);
+    dl->AddText(ImVec2(pos.x + off, pos.y + off), IM_COL32(0, 0, 0, 255), text);
+    dl->AddText(pos, IM_COL32(255, 255, 255, 255), text);
+}
+
+// A flat button at a fixed place of the window
+static bool flat_button(const char *label, float x, float y, float w, float h, bool enabled = true) {
+    ImGui::SetCursorPos(sv(x, y));
+    ImGui::BeginDisabled(!enabled);
+    const bool pressed = ImGui::Button(label, sv(w, h));
+    ImGui::EndDisabled();
+    return pressed && enabled;
+}
+
+// Settings tabs: grey buttons, only the active one dark with a lighter frame
+static bool tab_button(const char *label, float x, float y, float w, float h, bool active) {
+    ImGui::SetCursorPos(sv(x, y));
+    ImGui::PushStyleColor(ImGuiCol_Button, active ? ImVec4(0.07f, 0.07f, 0.07f, 1) : ImVec4(0.243f, 0.243f, 0.243f, 1));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? ImVec4(0.07f, 0.07f, 0.07f, 1) : ImVec4(0.29f, 0.29f, 0.29f, 1));
+    ImGui::PushStyleColor(ImGuiCol_Border, active ? ImVec4(0.47f, 0.47f, 0.47f, 1) : ImVec4(0.36f, 0.36f, 0.36f, 1));
+    const bool pressed = ImGui::Button(label, sv(w, h));
+    ImGui::PopStyleColor(3);
+    return pressed;
+}
+
+// Settings text sits in a column on the picture and wraps at its right edge
+static const float SETTINGS_X = 132.0f;
+static const float SETTINGS_Y = 118.0f;
+static const float SETTINGS_RIGHT = 626.0f;
+
+static void wrapped_hint(const char *text) {
+    ImGui::PushTextWrapPos(sf(SETTINGS_RIGHT));
+    ImGui::TextDisabled("%s", text);
+    ImGui::PopTextWrapPos();
+}
+
+// ------------------------------------------------------------------------------------------------
+// Main page
+// ------------------------------------------------------------------------------------------------
+
+// Returns false when the launcher should close
+static bool draw_main_view(GameConfig &temp_cfg) {
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImU32 clear = IM_COL32(0, 0, 0, 0);
+
+    // The artwork, darkened a little at the top and strongly at the bottom (status line, buttons)
+    draw_hero(dl, 0, 0, LAYOUT_W, LAYOUT_H);
+    dl->AddRectFilledMultiColor(sv(0, 0), sv(LAYOUT_W, 130), IM_COL32(0, 0, 0, 70), IM_COL32(0, 0, 0, 70), clear, clear);
+    dl->AddRectFilledMultiColor(sv(0, 230), sv(LAYOUT_W, LAYOUT_H), clear, clear, IM_COL32(0, 0, 0, 235), IM_COL32(0, 0, 0, 235));
+    // Below the face of the Prince
+    draw_logo(dl, 150, 165, 450);
+
+    const bool extracting = s_extracting;
+    const bool installed = is_game_installed(s_app_dir.c_str());
+
+    std::string status;
+    if (extracting) {
+        std::lock_guard<std::mutex> lock(s_extract_mutex);
+        status = s_extract_status;
+    } else if (!s_status_line.empty()) {
+        status = s_status_line;
+    } else if (installed) {
+        status = "Game data found. Ready to play.";
+    } else {
+        status = "Game data not found: use \"Extract Game Assets\" with your .apk.";
+    }
+    shadow_text_centered(dl, LAYOUT_W * 0.5f, 384, status.c_str());
+
+    if (extracting) {
+        const float p = s_extract_progress.load();
+        dl->AddRectFilled(sv(170, 404), sv(577, 414), IM_COL32(10, 10, 10, 255));
+        dl->AddRect(sv(170, 404), sv(577, 414), IM_COL32(128, 128, 128, 255));
+        dl->AddRectFilled(sv(171, 405), sv(171 + 405 * p, 413), IM_COL32(90, 170, 220, 255));
+    }
+
+    if (flat_button("Extract Game Assets", 275, 427, 200, 22, !extracting)) {
+        std::string apk = open_apk_dialog();
+        if (!apk.empty()) start_extraction(apk);
+    }
+    if (flat_button("Launch the game!", 170, 460, 125, 24, !extracting)) {
+        if (installed) {
+            launch_game();
+        } else {
+            std::string apk = open_apk_dialog();
+            if (!apk.empty()) start_extraction(apk);
+        }
+    }
+    if (flat_button("Settings", 314, 460, 123, 24, !extracting)) {
+        temp_cfg = g_config;
+        s_undo_stack.clear();
+        s_redo_stack.clear();
+        s_settings_tab = TAB_GRAPHICS;
+        s_view = VIEW_SETTINGS;
+    }
+    return !flat_button("Quit", 456, 460, 121, 24, !extracting);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Settings pages
+// ------------------------------------------------------------------------------------------------
+
+static void draw_graphics_tab(GameConfig &temp_cfg) {
+    ImGui::PushItemWidth(sf(340));
+
+    // Game Language Dropdown
+    const char *lang_names[] = {
+        "English [en]",
+        "Spanish [es]",
+        "French [fr]",
+        "German [de]",
+        "Italian [it]",
+        "Portuguese [pt]",
+        "Russian [ru]",
+        "Japanese [ja]",
+        "Chinese [zh]",
+        "Korean [ko]",
+        "Arabic [ar]",
+        "Turkish [tr]"
+    };
+    const char *lang_codes[] = {
+        "en", "es", "fr", "de", "it", "pt",
+        "ru", "ja", "zh", "ko", "ar", "tr"
+    };
+    int cur_lang_idx = 0;
+    for (int i = 0; i < 12; ++i) {
+        if (_stricmp(temp_cfg.language, lang_codes[i]) == 0) {
+            cur_lang_idx = i;
+            break;
+        }
+    }
+    if (ImGui::Combo("Language", &cur_lang_idx, lang_names, 12)) {
+        strncpy(temp_cfg.language, lang_codes[cur_lang_idx], sizeof(temp_cfg.language) - 1);
+        temp_cfg.language[sizeof(temp_cfg.language) - 1] = '\0';
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Selects the in-game display language for menus, subtitles, HUD, and achievements.");
+    }
+
+    // Screen Resolution Dropdown
+    const char *resolutions[] = {
+        "1280 x 720  (16:9 720p - Native)",
+        "1600 x 900  (16:9)",
+        "1920 x 1080 (16:9 1080p - Full HD)",
+        "2560 x 1440 (16:9 1440p - 2K QHD)",
+        "3840 x 2160 (16:9 4K UHD)"
+    };
+    const int res_w[] = { 1280, 1600, 1920, 2560, 3840 };
+    const int res_h[] = { 720,  900,  1080, 1440, 2160 };
+    int cur_res_idx = 0;
+    for (int i = 0; i < 5; ++i) {
+        if (temp_cfg.width == res_w[i] && temp_cfg.height == res_h[i]) {
+            cur_res_idx = i;
+            break;
+        }
+    }
+    if (ImGui::Combo("Resolution", &cur_res_idx, resolutions, 5)) {
+        temp_cfg.width = res_w[cur_res_idx];
+        temp_cfg.height = res_h[cur_res_idx];
+    }
+
+    // Graphics Adapter (GPU)
+    const SystemGpuTopology &topo = get_system_gpu_topology();
+    if (topo.adapters.size() > 1) {
+        std::vector<std::string> gpu_labels;
+        std::vector<const char*> gpu_opts;
+        std::vector<int> gpu_vals;
+        gpu_labels.push_back("Windows Default / Auto-Detect");
+        gpu_vals.push_back(0);
+
+        if (topo.integrated_index != -1) {
+            gpu_labels.push_back(topo.adapters[topo.integrated_index].name + " [Recommended]");
+            gpu_vals.push_back(1);
+        }
+
+        if (topo.discrete_index != -1) {
+            gpu_labels.push_back(topo.adapters[topo.discrete_index].name + " (Discrete High Performance)");
+            gpu_vals.push_back(2);
+        }
+
+        for (size_t i = 0; i < gpu_labels.size(); ++i) {
+            gpu_opts.push_back(gpu_labels[i].c_str());
+        }
+
+        int effective_pref = (temp_cfg.gpu_preference == -1) ? topo.recommended_preference : temp_cfg.gpu_preference;
+        int cur_gpu_idx = 0;
+        for (size_t i = 0; i < gpu_vals.size(); ++i) {
+            if (effective_pref == gpu_vals[i]) {
+                cur_gpu_idx = (int)i;
+                break;
+            }
+        }
+
+        if (ImGui::Combo("Graphics adapter", &cur_gpu_idx, gpu_opts.data(), (int)gpu_opts.size())) {
+            temp_cfg.gpu_preference = gpu_vals[cur_gpu_idx];
+        }
+        if (ImGui::IsItemHovered()) {
+            if (topo.integrated_index != -1) {
+                std::string tip = "Selects which GPU runs the game on multi-GPU systems.\n" +
+                                  topo.adapters[topo.integrated_index].name +
+                                  " is directly wired to your display panel, guaranteeing tear-free VSync.";
+                ImGui::SetTooltip("%s", tip.c_str());
+            } else {
+                ImGui::SetTooltip("Selects which GPU runs the game on multi-GPU systems.");
+            }
+        }
+    } else if (topo.adapters.size() == 1) {
+        ImGui::TextDisabled("Graphics adapter: %s (System Default)", topo.adapters[0].name.c_str());
+    }
+
+    ImGui::Spacing();
+    ImGui::Checkbox("Fullscreen (Borderless Desktop)", &temp_cfg.fullscreen);
+    ImGui::Checkbox("VSync (Match Refresh Rate)", &temp_cfg.vsync);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Synchronizes frame rate with monitor refresh to eliminate screen tearing.");
+    }
+    ImGui::Spacing();
+
+    // Frame Rate Limit
+    ImGui::BeginDisabled(temp_cfg.vsync);
+    const char *fps_opts[] = {
+        "30 FPS",
+        "60 FPS (Default / Recommended)",
+        "120 FPS",
+        "144 FPS",
+        "165 FPS",
+        "240 FPS",
+        "Unlimited / Off"
+    };
+    const int fps_vals[] = { 30, 60, 120, 144, 165, 240, 0 };
+    int cur_fps_idx = 1; // default to 60 FPS
+    bool found_fps = false;
+    for (int i = 0; i < 7; ++i) {
+        if (temp_cfg.fps_limit == fps_vals[i]) {
+            cur_fps_idx = i;
+            found_fps = true;
+            break;
+        }
+    }
+    char custom_fps_buf[64];
+    if (!found_fps) {
+        snprintf(custom_fps_buf, sizeof(custom_fps_buf), "Custom (%d FPS)", temp_cfg.fps_limit);
+    }
+    const char *fps_preview = temp_cfg.vsync ? "Locked by VSync" : (found_fps ? fps_opts[cur_fps_idx] : custom_fps_buf);
+    if (ImGui::BeginCombo("Frame rate limit", fps_preview)) {
+        for (int i = 0; i < 7; ++i) {
+            const bool is_selected = (cur_fps_idx == i && found_fps);
+            if (ImGui::Selectable(fps_opts[i], is_selected)) {
+                temp_cfg.fps_limit = fps_vals[i];
+            }
+            if (is_selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (temp_cfg.vsync) {
+            ImGui::SetTooltip("Frame rate limit is inactive because VSync is enabled.\nThe game presentation is synchronized directly with your display's refresh rate.");
+        } else {
+            ImGui::SetTooltip("Sets maximum engine frame rate. 60 FPS is recommended for standard gameplay pacing.");
+        }
+    }
+    ImGui::EndDisabled();
+
+    // Antialiasing (MSAA)
+    const char *msaa_opts[] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA (High Quality)" };
+    const int msaa_vals[] = { 0, 2, 4, 8 };
+    int cur_msaa_idx = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (temp_cfg.msaa == msaa_vals[i]) cur_msaa_idx = i;
+    }
+    if (ImGui::Combo("Anti-aliasing", &cur_msaa_idx, msaa_opts, 4)) {
+        temp_cfg.msaa = msaa_vals[cur_msaa_idx];
+    }
+
+    // Anisotropic Filtering
+    const char *af_opts[] = { "Off (1x)", "2x AF", "4x AF", "8x AF", "16x AF (Crisp Textures)" };
+    const int af_vals[] = { 1, 2, 4, 8, 16 };
+    int cur_af_idx = 4;
+    for (int i = 0; i < 5; ++i) {
+        if (temp_cfg.anisotropic == af_vals[i]) cur_af_idx = i;
+    }
+    if (ImGui::Combo("Anisotropic filtering", &cur_af_idx, af_opts, 5)) {
+        temp_cfg.anisotropic = af_vals[cur_af_idx];
+    }
+
+    ImGui::PopItemWidth();
+}
+
+static void begin_rebinding(int action, bool gamepad, bool secondary) {
+    s_rebinding_action = action;
+    s_rebinding_gamepad = gamepad;
+    s_rebinding_is_sec = secondary;
+    s_rebinding_start_ticks = SDL_GetTicks();
+    s_escape_held = false;
+    s_escape_hold_start = 0;
+    s_last_escape_tap = 0;
+}
+
+static void draw_controls_tab(GameConfig &temp_cfg) {
+    // A strip above the table: the hint with Undo / Redo, replaced by the prompt while a bind is being captured
+    const float strip_y = ImGui::GetCursorPosY();
+    if (s_rebinding_action >= 0) {
+        auto actions = get_action_defs(temp_cfg);
+        if (s_escape_held) {
+            float prog = (float)(SDL_GetTicks() - s_escape_hold_start) / (float)ESCAPE_HOLD_DURATION_MS;
+            if (prog > 1.0f) prog = 1.0f;
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Holding ESC to bind Escape... (release to cancel)");
+            ImGui::ProgressBar(prog, sv(320, 15), "");
+        } else {
+            ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f),
+                "Press input for [%s%s]...",
+                actions[s_rebinding_action].name,
+                s_rebinding_is_sec ? " (Secondary)" : ""
+            );
+            ImGui::TextDisabled(s_rebinding_gamepad ? "Press a button or trigger. ESC or Cancel aborts."
+                                                    : "Hold or double-tap ESC to bind it. Tap to cancel.");
+        }
+
+        ImGui::SetCursorPos(ImVec2(sf(SETTINGS_RIGHT - 140), strip_y + sf(7)));
+        ImGui::Button("Clear", sv(65, 24));
+        s_clear_btn_min = ImGui::GetItemRectMin();
+        s_clear_btn_max = ImGui::GetItemRectMax();
+
+        ImGui::SetCursorPos(ImVec2(sf(SETTINGS_RIGHT - 70), strip_y + sf(7)));
+        ImGui::Button("Cancel", sv(70, 24));
+        s_cancel_btn_min = ImGui::GetItemRectMin();
+        s_cancel_btn_max = ImGui::GetItemRectMax();
+    } else {
+        s_clear_btn_min = s_clear_btn_max = ImVec2(0, 0);
+        s_cancel_btn_min = s_cancel_btn_max = ImVec2(0, 0);
+
+        ImGui::SetCursorPos(ImVec2(sf(SETTINGS_X), strip_y + sf(10)));
+        ImGui::TextDisabled("Click a key, then press the new one.");
+
+        ImGui::SetCursorPos(ImVec2(sf(SETTINGS_RIGHT - 210), strip_y + sf(7)));
+        ImGui::BeginDisabled(!can_undo());
+        if (ImGui::Button("Undo (Ctrl+Z)", sv(100, 24))) {
+            perform_undo(temp_cfg);
+        }
+        ImGui::EndDisabled();
+
+        ImGui::SetCursorPos(ImVec2(sf(SETTINGS_RIGHT - 100), strip_y + sf(7)));
+        ImGui::BeginDisabled(!can_redo());
+        if (ImGui::Button("Redo (Ctrl+Y)", sv(100, 24))) {
+            perform_redo(temp_cfg);
+        }
+        ImGui::EndDisabled();
+    }
+    ImGui::SetCursorPos(ImVec2(sf(SETTINGS_X), strip_y + sf(42)));
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, sv(4, 1));
+    const ImVec2 table_size(sf(SETTINGS_RIGHT - SETTINGS_X), 0);
+    if (ImGui::BeginTable("KeybindTable", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg, table_size)) {
+        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, sf(165));
+        ImGui::TableSetupColumn("Primary Key", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Secondary Key", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Gamepad", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
+
+        auto actions = get_action_defs(temp_cfg);
+        const ImVec2 cell_btn(-FLT_MIN, 0);
+        for (size_t i = 0; i < actions.size(); ++i) {
+            ImGui::TableNextRow();
+
+            // Action Name
+            ImGui::TableSetColumnIndex(0);
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%s", actions[i].name);
+
+            // Primary Key
+            ImGui::TableSetColumnIndex(1);
+            char btn_label[64];
+            snprintf(btn_label, sizeof(btn_label), "%s##pri%zu",
+                get_bind_name(*actions[i].primary_key), i);
+            if (ImGui::Button(btn_label, cell_btn)) {
+                begin_rebinding((int)i, false, false);
+            }
+
+            // Secondary Key
+            ImGui::TableSetColumnIndex(2);
+            const char *sec_name = actions[i].sec_key && *actions[i].sec_key > 0
+                ? get_bind_name(*actions[i].sec_key)
+                : "None";
+            snprintf(btn_label, sizeof(btn_label), "%s##sec%zu", sec_name, i);
+            if (ImGui::Button(btn_label, cell_btn)) {
+                begin_rebinding((int)i, false, true);
+            }
+
+            // Gamepad
+            ImGui::TableSetColumnIndex(3);
+            if (actions[i].pad_btn) {
+                const char *pad_name = get_pad_name(*actions[i].pad_btn);
+                snprintf(btn_label, sizeof(btn_label), "%s##pad%zu", pad_name, i);
+                if (ImGui::Button(btn_label, cell_btn)) {
+                    begin_rebinding((int)i, true, false);
+                }
+            } else {
+                ImGui::TextDisabled("N/A");
+            }
+        }
+        ImGui::EndTable();
+    }
+    ImGui::PopStyleVar();
+}
+
+static void mod_option(const char *label, bool *value, const char *summary, const char *tooltip) {
+    ImGui::Checkbox(label, value);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tooltip);
+    }
+    wrapped_hint(summary);
+    ImGui::Spacing();
+}
+
+static void draw_mods_tab(GameConfig &temp_cfg) {
+    wrapped_hint("Optional non-destructive changes to the presentation and menus for PC displays.");
+    ImGui::Spacing();
+
+    mod_option("Clean Main Menu (Hide mobile promo buttons)", &temp_cfg.mod_clean_main_menu,
+        "Removes \"Get More Coins\" and \"Get More Games\" buttons from the main menu.",
+        "Removes mobile freemium buttons (\"Get More Coins\" and \"Get More Games\") from the bottom of the main menu for a clean PC title experience.");
+    mod_option("Clean Shop (Remove \"+\" coin button & freemium popups)", &temp_cfg.mod_clean_shop,
+        "Hides \"+\" coin button, suppresses \"Need more coins\" popup, and blocks ads.",
+        "Removes the \"+\" button beside the coin counter and suppresses \"Need more coins\" and offerwall promo popups for an unobtrusive store experience.");
+    mod_option("Clean Social & Level Complete (Remove Facebook & share UI)", &temp_cfg.mod_clean_level_complete,
+        "Hides Facebook links, Friends menu, and social share buttons across all menus.",
+        "Removes Facebook social buttons, level end share cards, the Friends menu in Extras, and Achievement share icons for an authentic PC experience.");
+    mod_option("Clean Touch Controls (Hide on-screen touch buttons)", &temp_cfg.mod_clean_touch_hud,
+        "Hides all on-screen touch buttons (joystick, action, potion, stealth walk) during gameplay.",
+        "Removes all floating on-screen mobile touch controls during gameplay for an uncluttered PC display. Keyboard and gamepad controls remain fully functional.");
+}
+
+static void draw_save_tab() {
+    ImGui::PushTextWrapPos(sf(SETTINGS_RIGHT));
+    const bool save_exists = has_save_file();
+    if (save_exists) {
+        ImGui::Text("Active save file detected.");
+        ImGui::Spacing();
+        std::string info = get_save_file_info();
+        ImGui::TextUnformatted(info.c_str());
+        ImGui::Spacing();
+        ImGui::TextDisabled("Location: %s", get_save_file_path().string().c_str());
+        ImGui::Spacing();
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Resetting progress will permanently erase your current campaign save file. The game will create a fresh new save on next launch and start over from Chapter 1.");
+    } else {
+        ImGui::Text("No save data found (fresh game state).");
+        ImGui::Spacing();
+        ImGui::TextDisabled("When you play the game, save files will be stored in:\n%s",
+                            (fs::path(s_app_dir) / "Saves").string().c_str());
+    }
+    ImGui::Spacing();
+    ImGui::Spacing();
+
+    ImGui::BeginDisabled(!save_exists);
+    if (ImGui::Button("Reset progress", sv(150, 26))) {
+        s_open_reset_confirm = true;
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(save_exists ? "Permanently delete your current save file (POP2SaveData.sts) to restart the game from Chapter 1."
+                                      : "No active save file exists to delete.");
+    }
+
+    if (s_reset_toast_ticks > 0 && (SDL_GetTicks() - s_reset_toast_ticks < 5000)) {
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Save file deleted. Progress has been reset successfully.");
+    }
+    ImGui::PopTextWrapPos();
+}
+
+static void draw_settings_view(GameConfig &temp_cfg) {
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+
+    // The artwork under a translucent black layer, the logo on top of it
+    const float art_x = 8, art_y = 36, art_w = 630, art_h = 450;
+    draw_hero(dl, art_x, art_y, art_w, art_h);
+    dl->AddRectFilled(sv(art_x, art_y), sv(art_x + art_w, art_y + art_h), IM_COL32(0, 0, 0, 175));
+    draw_logo(dl, art_x + 12, art_y - 4, 170);
+
+    static const char *const tab_names[TAB_COUNT] = { "Graphics", "Controls", "Mods", "Save Data" };
+    for (int t = 0; t < TAB_COUNT; ++t) {
+        if (tab_button(tab_names[t], 6.0f + t * 76.0f, 6, 72, 24, t == s_settings_tab)) {
+            s_settings_tab = t;
+            cancel_rebinding();
+        }
+    }
+
+    if (flat_button("Default", 650, 36, 92, 26)) {
+        push_undo_state(temp_cfg);
+        temp_cfg.reset_to_defaults();
+        cancel_rebinding();
+    }
+    if (flat_button("OK", 650, 68, 92, 26)) {
+        g_config = temp_cfg;
+        g_config.save("config.ini");
+#ifdef _WIN32
+        std::string full_exe = get_game_exe_path();
+        ensure_compatibility_flags(full_exe);
+        apply_windows_gpu_preference(full_exe, g_config.gpu_preference);
+#endif
+        cancel_rebinding();
+        s_view = VIEW_MAIN;
+    }
+    if (flat_button("Cancel", 650, 100, 92, 26)) {
+        cancel_rebinding();
+        s_view = VIEW_MAIN;
+    }
+
+    // The settings sit on the picture, below the logo (indented, so every new line starts at the column)
+    ImGui::SetCursorPos(sv(0, SETTINGS_Y));
+    ImGui::Indent(sf(SETTINGS_X));
+    switch (s_settings_tab) {
+        case TAB_GRAPHICS: draw_graphics_tab(temp_cfg); break;
+        case TAB_CONTROLS: draw_controls_tab(temp_cfg); break;
+        case TAB_MODS:     draw_mods_tab(temp_cfg); break;
+        default:           draw_save_tab(); break;
+    }
+    ImGui::Unindent(sf(SETTINGS_X));
 }
 
 int main(int argc, char *argv[]) {
@@ -671,22 +1197,24 @@ int main(int argc, char *argv[]) {
         } else if (strcmp(argv[i], "--controls-screenshot") == 0 && i + 1 < argc) {
             screenshot_path = argv[++i];
             screenshot_settings = true;
-            s_settings_tab = 1;
+            s_settings_tab = TAB_CONTROLS;
         } else if (strcmp(argv[i], "--controls-rebind-screenshot") == 0 && i + 1 < argc) {
             screenshot_path = argv[++i];
             screenshot_settings = true;
-            s_settings_tab = 1;
+            s_settings_tab = TAB_CONTROLS;
             s_rebinding_action = 4; // Attack
         } else if (strcmp(argv[i], "--savedata-screenshot") == 0 && i + 1 < argc) {
             screenshot_path = argv[++i];
             screenshot_settings = true;
-            s_settings_tab = 2;
+            s_settings_tab = TAB_SAVE;
         } else if ((strcmp(argv[i], "--enhancements-screenshot") == 0 || strcmp(argv[i], "--mods-screenshot") == 0) && i + 1 < argc) {
             screenshot_path = argv[++i];
             screenshot_settings = true;
-            s_settings_tab = 3;
+            s_settings_tab = TAB_MODS;
         } else if (strcmp(argv[i], "--screenshot-reset-confirm") == 0 && i + 1 < argc) {
             screenshot_path = argv[++i];
+            screenshot_settings = true;
+            s_settings_tab = TAB_SAVE;
             s_open_reset_confirm = true;
         } else if (strcmp(argv[i], "--debug") == 0) {
             s_launcher_debug = true;
@@ -709,17 +1237,24 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    const int WIN_W = 850;
-    const int WIN_H = 540;
+    // The layout is the 750x510 of the other Prince of Persia port launchers, enlarged by the Windows display scaling
+    // (the process is DPI aware, so text stays sharp instead of being stretched by the system)
+    HDC screen_dc = GetDC(NULL);
+    if (screen_dc) {
+        s_ui_scale = (float)GetDeviceCaps(screen_dc, LOGPIXELSX) / 96.0f;
+        ReleaseDC(NULL, screen_dc);
+    }
+    const int win_w = (int)(sf(LAYOUT_W) + 0.5f);
+    const int win_h = (int)(sf(LAYOUT_H) + 0.5f);
 
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
     SDL_Window *window = SDL_CreateWindow(
-        "Prince of Persia: Shadow and the Flame - Reignited - Launcher & Configurator",
+        "Prince of Persia: Shadow and the Flame - Reignited - Launcher",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        WIN_W, WIN_H,
+        win_w, win_h,
         SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN
     );
 
@@ -735,12 +1270,21 @@ int main(int argc, char *argv[]) {
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    apply_pop2008_style();
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = NULL; // Do not create imgui.ini
+    {   // Tahoma, like the original launcher (the built-in pixel font where the system has none)
+        const char *windir = getenv("WINDIR");
+        std::string tahoma = std::string(windir ? windir : "C:/Windows") + "/Fonts/tahoma.ttf";
+        if (fs::exists(tahoma)) io.Fonts->AddFontFromFileTTF(tahoma.c_str(), sf(15.0f));
+        else io.FontGlobalScale = s_ui_scale;
+    }
+    apply_pop_style();
 
     ImGui_ImplSDL2_InitForOpenGL(window, gl_ctx);
     ImGui_ImplOpenGL2_Init();
 
     s_tex_hero = load_gl_texture("hero.jpg");
+    if (s_tex_h > 0) s_hero_aspect = (float)s_tex_w / (float)s_tex_h;
     s_tex_logo = load_gl_texture("logo.png");
 
     g_config.load("config.ini");
@@ -791,7 +1335,7 @@ int main(int argc, char *argv[]) {
                     SDL_Keymod mod = SDL_GetModState();
                     bool ctrl = (mod & KMOD_CTRL) != 0;
                     bool shift = (mod & KMOD_SHIFT) != 0;
-                    if (!s_on_controls_tab || s_view != VIEW_SETTINGS) {
+                    if (s_view != VIEW_SETTINGS || s_settings_tab != TAB_CONTROLS) {
                         // Undo history only covers key binds; ignore elsewhere
                     } else if (ctrl && !shift && sc == SDL_SCANCODE_Z) {
                         perform_undo(temp_cfg);
@@ -896,705 +1440,35 @@ int main(int argc, char *argv[]) {
         ImGui::NewFrame();
 
         ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(ImVec2((float)WIN_W, (float)WIN_H));
+        ImGui::SetNextWindowSize(sv(LAYOUT_W, LAYOUT_H));
+        // The artwork runs to the window edges; popups and tooltips keep the normal padding
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         ImGui::Begin("LauncherRoot", nullptr,
-            ImGuiWindowFlags_NoTitleBar |
-            ImGuiWindowFlags_NoResize |
+            ImGuiWindowFlags_NoDecoration |
             ImGuiWindowFlags_NoMove |
-            ImGuiWindowFlags_NoScrollbar |
+            ImGuiWindowFlags_NoResize |
+            ImGuiWindowFlags_NoSavedSettings |
             ImGuiWindowFlags_NoBringToFrontOnFocus
         );
+        ImGui::PopStyleVar();
 
-        ImDrawList *draw_list = ImGui::GetWindowDrawList();
-
-        // Draw hero background graphic
-        if (s_tex_hero) {
-            draw_list->AddImage(
-                (ImTextureID)(intptr_t)s_tex_hero,
-                ImVec2(0, 0),
-                ImVec2((float)WIN_W, (float)WIN_H),
-                ImVec2(0, 0), ImVec2(1, 1),
-                IM_COL32(255, 255, 255, (s_view == VIEW_SETTINGS) ? 120 : 220)
-            );
-        } else {
-            draw_list->AddRectFilled(ImVec2(0, 0), ImVec2((float)WIN_W, (float)WIN_H), IM_COL32(20, 24, 32, 255));
-        }
-
-        // Vignette / Shadow Overlay
-        draw_list->AddRectFilledMultiColor(
-            ImVec2(0, 0), ImVec2((float)WIN_W, (float)WIN_H),
-            IM_COL32(0, 0, 0, 120), IM_COL32(0, 0, 0, 40),
-            IM_COL32(0, 0, 0, 220), IM_COL32(0, 0, 0, 240)
-        );
-
-        bool installed = is_game_installed(s_app_dir.c_str());
-
-        // --- VIEW: MAIN LAUNCHER ---
-        if (s_view == VIEW_MAIN) {
-            // Draw PoP Logo: centered horizontally directly above the buttons
-            if (s_tex_logo) {
-                float logo_w = 460.0f;
-                float logo_h = 230.0f;
-                float logo_x = ((float)WIN_W - logo_w) * 0.5f;
-                float logo_y = 165.0f;
-                draw_list->AddImage(
-                    (ImTextureID)(intptr_t)s_tex_logo,
-                    ImVec2(logo_x, logo_y),
-                    ImVec2(logo_x + logo_w, logo_y + logo_h),
-                    ImVec2(0, 0), ImVec2(1, 1),
-                    IM_COL32(255, 255, 255, 255)
-                );
-            }
-
-            // Installation status text: centered horizontally right below logo
-            const char *status_str = installed ? "STATUS: GAME ASSETS INSTALLED & READY" : "STATUS: ASSETS MISSING - PLEASE EXTRACT APK";
-            ImVec2 text_sz = ImGui::CalcTextSize(status_str);
-            float text_x = ((float)WIN_W - text_sz.x) * 0.5f;
-            ImGui::SetCursorPos(ImVec2(text_x, 405.0f));
-            if (installed) {
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.35f, 0.85f, 0.50f, 1.0f));
-                ImGui::Text("%s", status_str);
-                ImGui::PopStyleColor();
+        // The extraction thread is finished: pick up its result
+        if (s_extracting && s_extract_done.load()) {
+            if (s_extract_thread.joinable()) s_extract_thread.join();
+            s_extracting = false;
+            if (s_extract_success.load()) {
+                s_status_line = "Game assets extracted. Ready to play.";
             } else {
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.35f, 1.0f));
-                ImGui::Text("%s", status_str);
-                ImGui::PopStyleColor();
-            }
-
-            // Launcher action button bar: horizontally centered across the window
-            ImGui::SetCursorPos(ImVec2(99.0f, 445.0f));
-
-            // [ Launch the game! ]
-            if (ImGui::Button("Launch the game!", ImVec2(180, 48))) {
-                if (installed) {
-                    launch_game();
-                } else {
-                    std::string apk = open_apk_dialog();
-                    if (!apk.empty()) {
-                        start_extraction(apk);
-                    }
-                }
-            }
-
-            ImGui::SameLine(0, 14);
-            // [ Settings ]
-            if (ImGui::Button("Settings", ImVec2(130, 48))) {
-                temp_cfg = g_config;
-                s_undo_stack.clear();
-                s_redo_stack.clear();
-                s_view = VIEW_SETTINGS;
-            }
-
-            ImGui::SameLine(0, 14);
-            // [ Extract Game Assets ]
-            if (ImGui::Button("Extract Game Assets", ImVec2(190, 48))) {
-                std::string apk = open_apk_dialog();
-                if (!apk.empty()) {
-                    start_extraction(apk);
-                }
-            }
-
-            ImGui::SameLine(0, 14);
-            // [ Quit ]
-            if (ImGui::Button("Quit", ImVec2(110, 48))) {
-                running = false;
-            }
-
-            // Bottom bar: save file indicator and Reset Progress option
-            bool save_exists = has_save_file();
-            ImGui::SetCursorPos(ImVec2(24.0f, 506.0f));
-            if (s_reset_toast_ticks > 0 && (SDL_GetTicks() - s_reset_toast_ticks < 5000)) {
-                ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.50f, 1.0f), "[+] Save file deleted. Progress has been reset.");
-            } else if (save_exists) {
-                ImGui::TextDisabled("Save: POP2SaveData.sts");
-            }
-
-            ImGui::SetCursorPos(ImVec2((float)WIN_W - 150.0f, 502.0f));
-            ImGui::BeginDisabled(!save_exists);
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.35f, 0.16f, 0.16f, 0.85f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.65f, 0.22f, 0.22f, 1.00f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.45f, 0.12f, 0.12f, 1.00f));
-            if (ImGui::Button("Reset progress", ImVec2(130, 26))) {
-                s_open_reset_confirm = true;
-            }
-            ImGui::PopStyleColor(3);
-            ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                if (save_exists) {
-                    ImGui::SetTooltip("Permanently delete the save file to start the game over from Chapter 1.");
-                } else {
-                    ImGui::SetTooltip("No active save file exists to delete.");
-                }
+                std::string reason = s_extract_status;
+                if (reason.rfind("Error: ", 0) == 0) reason.erase(0, 7);
+                s_status_line = "Extraction failed: " + reason;
             }
         }
 
-        // --- VIEW: SETTINGS (PoP 2008 Tabbed Dialog) ---
-        else if (s_view == VIEW_SETTINGS) {
-            // Header
-            ImGui::SetCursorPos(ImVec2(24, 20));
-            ImGui::PushFont(ImGui::GetIO().Fonts->Fonts[0]);
-            ImGui::TextColored(ImVec4(0.95f, 0.82f, 0.45f, 1.0f), "PRINCE OF PERSIA: CONFIGURATION");
-            ImGui::PopFont();
-
-            // Right-side command buttons (Default, OK, Cancel)
-            ImGui::SetCursorPos(ImVec2(710, 50));
-            if (ImGui::Button("Default", ImVec2(115, 34))) {
-                push_undo_state(temp_cfg);
-                temp_cfg.reset_to_defaults();
-            }
-            ImGui::SetCursorPos(ImVec2(710, 95));
-            if (ImGui::Button("OK", ImVec2(115, 34))) {
-                g_config = temp_cfg;
-                g_config.save("config.ini");
-#ifdef _WIN32
-                std::string full_exe = get_game_exe_path();
-                ensure_compatibility_flags(full_exe);
-                apply_windows_gpu_preference(full_exe, g_config.gpu_preference);
-#endif
-                cancel_rebinding();
-                s_view = VIEW_MAIN;
-            }
-            ImGui::SetCursorPos(ImVec2(710, 140));
-            if (ImGui::Button("Cancel", ImVec2(115, 34))) {
-                cancel_rebinding();
-                s_view = VIEW_MAIN;
-            }
-
-            // Tab bar at left
-            ImGui::SetCursorPos(ImVec2(24, 60));
-            if (ImGui::BeginTabBar("SettingsTabs")) {
-                // --- TAB 1: GRAPHICS ---
-                if (ImGui::BeginTabItem("Graphics Options")) {
-                    ImGui::Spacing();
-                    ImGui::BeginChild("GraphicsChild", ImVec2(660, 420), true);
-
-                    // Game Language Dropdown
-                    ImGui::Text("Game Language:");
-                    const char *lang_names[] = {
-                        "English [en]",
-                        "Spanish [es]",
-                        "French [fr]",
-                        "German [de]",
-                        "Italian [it]",
-                        "Portuguese [pt]",
-                        "Russian [ru]",
-                        "Japanese [ja]",
-                        "Chinese [zh]",
-                        "Korean [ko]",
-                        "Arabic [ar]",
-                        "Turkish [tr]"
-                    };
-                    const char *lang_codes[] = {
-                        "en", "es", "fr", "de", "it", "pt",
-                        "ru", "ja", "zh", "ko", "ar", "tr"
-                    };
-                    int cur_lang_idx = 0;
-                    for (int i = 0; i < 12; ++i) {
-                        if (_stricmp(temp_cfg.language, lang_codes[i]) == 0) {
-                            cur_lang_idx = i;
-                            break;
-                        }
-                    }
-                    ImGui::SetNextItemWidth(340);
-                    if (ImGui::Combo("##Language", &cur_lang_idx, lang_names, 12)) {
-                        strncpy(temp_cfg.language, lang_codes[cur_lang_idx], sizeof(temp_cfg.language) - 1);
-                        temp_cfg.language[sizeof(temp_cfg.language) - 1] = '\0';
-                    }
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("Selects the in-game display language for menus, subtitles, HUD, and achievements.");
-                    }
-
-                    ImGui::Spacing();
-
-                    // Screen Resolution Dropdown
-                    ImGui::Text("Screen Resolution:");
-                    const char *resolutions[] = {
-                        "1280 x 720  (16:9 720p - Native)",
-                        "1600 x 900  (16:9)",
-                        "1920 x 1080 (16:9 1080p - Full HD)",
-                        "2560 x 1440 (16:9 1440p - 2K QHD)",
-                        "3840 x 2160 (16:9 4K UHD)"
-                    };
-                    const int res_w[] = { 1280, 1600, 1920, 2560, 3840 };
-                    const int res_h[] = { 720,  900,  1080, 1440, 2160 };
-                    int cur_res_idx = 0;
-                    for (int i = 0; i < 5; ++i) {
-                        if (temp_cfg.width == res_w[i] && temp_cfg.height == res_h[i]) {
-                            cur_res_idx = i;
-                            break;
-                        }
-                    }
-                    ImGui::SetNextItemWidth(340);
-                    if (ImGui::Combo("##Resolution", &cur_res_idx, resolutions, 5)) {
-                        temp_cfg.width = res_w[cur_res_idx];
-                        temp_cfg.height = res_h[cur_res_idx];
-                    }
-
-                    ImGui::Spacing();
-                    // Fullscreen
-                    ImGui::Checkbox("Fullscreen Mode (Borderless Desktop)", &temp_cfg.fullscreen);
-
-                    ImGui::Spacing();
-                    // Graphics Adapter (GPU)
-                    const SystemGpuTopology &topo = get_system_gpu_topology();
-                    if (topo.adapters.size() > 1) {
-                        ImGui::Text("Graphics Adapter (GPU):");
-                        std::vector<std::string> gpu_labels;
-                        std::vector<const char*> gpu_opts;
-                        std::vector<int> gpu_vals;
-
-                        gpu_labels.push_back("Windows Default / Auto-Detect");
-                        gpu_vals.push_back(0);
-
-                        if (topo.integrated_index != -1) {
-                            gpu_labels.push_back(topo.adapters[topo.integrated_index].name + " (Display-Attached / Tear-Free VSync) [Recommended]");
-                            gpu_vals.push_back(1);
-                        }
-
-                        if (topo.discrete_index != -1) {
-                            gpu_labels.push_back(topo.adapters[topo.discrete_index].name + " (Discrete High Performance)");
-                            gpu_vals.push_back(2);
-                        }
-
-                        for (size_t i = 0; i < gpu_labels.size(); ++i) {
-                            gpu_opts.push_back(gpu_labels[i].c_str());
-                        }
-
-                        int effective_pref = (temp_cfg.gpu_preference == -1) ? topo.recommended_preference : temp_cfg.gpu_preference;
-                        int cur_gpu_idx = 0;
-                        for (size_t i = 0; i < gpu_vals.size(); ++i) {
-                            if (effective_pref == gpu_vals[i]) {
-                                cur_gpu_idx = (int)i;
-                                break;
-                            }
-                        }
-
-                        ImGui::SetNextItemWidth(340);
-                        if (ImGui::Combo("##GPUAdapter", &cur_gpu_idx, gpu_opts.data(), (int)gpu_opts.size())) {
-                            temp_cfg.gpu_preference = gpu_vals[cur_gpu_idx];
-                        }
-                        if (ImGui::IsItemHovered()) {
-                            if (topo.integrated_index != -1) {
-                                std::string tip = "Selects which GPU runs the game on multi-GPU systems.\n" +
-                                                  topo.adapters[topo.integrated_index].name +
-                                                  " is directly wired to your display panel, guaranteeing tear-free VSync.";
-                                ImGui::SetTooltip("%s", tip.c_str());
-                            } else {
-                                ImGui::SetTooltip("Selects which GPU runs the game on multi-GPU systems.");
-                            }
-                        }
-                    } else if (topo.adapters.size() == 1) {
-                        ImGui::Text("Graphics Adapter (GPU):");
-                        ImGui::TextDisabled("%s (System Default)", topo.adapters[0].name.c_str());
-                    }
-
-                    ImGui::Spacing();
-                    // VSync
-                    ImGui::Checkbox("Vertical Sync (VSync - Match Refresh Rate)", &temp_cfg.vsync);
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("Synchronizes frame rate with monitor refresh to eliminate screen tearing.");
-                    }
-
-                    ImGui::Spacing();
-                    // Frame Rate Limit
-                    ImGui::BeginDisabled(temp_cfg.vsync);
-                    ImGui::Text("Frame Rate Limit (FPS):%s", temp_cfg.vsync ? " (Locked by VSync)" : "");
-                    const char *fps_opts[] = {
-                        "30 FPS",
-                        "60 FPS (Default / Recommended)",
-                        "120 FPS",
-                        "144 FPS",
-                        "165 FPS",
-                        "240 FPS",
-                        "Unlimited / Off"
-                    };
-                    const int fps_vals[] = { 30, 60, 120, 144, 165, 240, 0 };
-                    int cur_fps_idx = 1; // default to 60 FPS
-                    bool found_fps = false;
-                    for (int i = 0; i < 7; ++i) {
-                        if (temp_cfg.fps_limit == fps_vals[i]) {
-                            cur_fps_idx = i;
-                            found_fps = true;
-                            break;
-                        }
-                    }
-                    char custom_fps_buf[64];
-                    if (!found_fps) {
-                        snprintf(custom_fps_buf, sizeof(custom_fps_buf), "Custom (%d FPS)", temp_cfg.fps_limit);
-                    }
-                    ImGui::SetNextItemWidth(340);
-                    if (ImGui::BeginCombo("##FPSLimit", found_fps ? fps_opts[cur_fps_idx] : custom_fps_buf)) {
-                        for (int i = 0; i < 7; ++i) {
-                            const bool is_selected = (cur_fps_idx == i && found_fps);
-                            if (ImGui::Selectable(fps_opts[i], is_selected)) {
-                                temp_cfg.fps_limit = fps_vals[i];
-                            }
-                            if (is_selected) ImGui::SetItemDefaultFocus();
-                        }
-                        ImGui::EndCombo();
-                    }
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                        if (temp_cfg.vsync) {
-                            ImGui::SetTooltip("Frame rate limit is inactive because VSync is enabled.\nThe game presentation is synchronized directly with your display's refresh rate.");
-                        } else {
-                            ImGui::SetTooltip("Sets maximum engine frame rate. 60 FPS is recommended for standard gameplay pacing.");
-                        }
-                    }
-                    ImGui::EndDisabled();
-
-                    ImGui::Spacing();
-                    ImGui::Separator();
-                    ImGui::Spacing();
-
-                    // Antialiasing (MSAA)
-                    ImGui::Text("Antialiasing (MSAA):");
-                    const char *msaa_opts[] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA (High Quality)" };
-                    const int msaa_vals[] = { 0, 2, 4, 8 };
-                    int cur_msaa_idx = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        if (temp_cfg.msaa == msaa_vals[i]) cur_msaa_idx = i;
-                    }
-                    ImGui::SetNextItemWidth(340);
-                    if (ImGui::Combo("##MSAA", &cur_msaa_idx, msaa_opts, 4)) {
-                        temp_cfg.msaa = msaa_vals[cur_msaa_idx];
-                    }
-
-                    ImGui::Spacing();
-                    // Anisotropic Filtering
-                    ImGui::Text("Anisotropic Filtering (AF):");
-                    const char *af_opts[] = { "Off (1x)", "2x AF", "4x AF", "8x AF", "16x AF (Crisp Textures)" };
-                    const int af_vals[] = { 1, 2, 4, 8, 16 };
-                    int cur_af_idx = 4;
-                    for (int i = 0; i < 5; ++i) {
-                        if (temp_cfg.anisotropic == af_vals[i]) cur_af_idx = i;
-                    }
-                    ImGui::SetNextItemWidth(340);
-                    if (ImGui::Combo("##AF", &cur_af_idx, af_opts, 5)) {
-                        temp_cfg.anisotropic = af_vals[cur_af_idx];
-                    }
-
-                    ImGui::EndChild();
-                    ImGui::EndTabItem();
-                }
-
-                // --- TAB 2: CONTROLS ---
-                ImGuiTabItemFlags ctrl_flags = (s_settings_tab == 1) ? ImGuiTabItemFlags_SetSelected : 0;
-                if (ImGui::BeginTabItem("Controls Options", nullptr, ctrl_flags)) {
-                    s_settings_tab = -1;
-                    s_on_controls_tab_next = true;
-                    ImGui::Spacing();
-                    ImGui::BeginChild("ControlsChild", ImVec2(660, 420), true);
-
-                    if (s_rebinding_action >= 0) {
-                        auto actions = get_action_defs(temp_cfg);
-                        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.16f, 0.22f, 0.35f, 0.95f));
-                        ImGui::BeginChild("RebindPrompt", ImVec2(0, 56), true);
-
-                        uint32_t now = SDL_GetTicks();
-                        if (s_escape_held) {
-                            float prog = (float)(now - s_escape_hold_start) / (float)ESCAPE_HOLD_DURATION_MS;
-                            if (prog > 1.0f) prog = 1.0f;
-                            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Holding ESC to bind Escape... (Release to cancel)");
-                            ImGui::ProgressBar(prog, ImVec2(340, 18), "Binding Escape...");
-                        } else {
-                            ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f),
-                                "Press input for [%s%s]...",
-                                actions[s_rebinding_action].name,
-                                s_rebinding_is_sec ? " (Secondary)" : ""
-                            );
-                            ImGui::TextColored(ImVec4(0.7f, 0.75f, 0.85f, 1.0f),
-                                s_rebinding_gamepad ? "Pull trigger, press button, or press ESC / Cancel to abort." : "Hold ESC or double-tap ESC to bind. Tap ESC to cancel."
-                            );
-                        }
-
-                        ImGui::SameLine(465);
-                        ImGui::SetCursorPosY(12);
-                        ImGui::Button("Clear", ImVec2(65, 30));
-                        s_clear_btn_min = ImGui::GetItemRectMin();
-                        s_clear_btn_max = ImGui::GetItemRectMax();
-
-                        ImGui::SameLine(540);
-                        ImGui::SetCursorPosY(12);
-                        ImGui::Button("Cancel", ImVec2(75, 30));
-                        s_cancel_btn_min = ImGui::GetItemRectMin();
-                        s_cancel_btn_max = ImGui::GetItemRectMax();
-
-                        ImGui::EndChild();
-                        ImGui::PopStyleColor();
-                        ImGui::Spacing();
-                    } else {
-                        s_clear_btn_min = s_clear_btn_max = ImVec2(0, 0);
-                        s_cancel_btn_min = s_cancel_btn_max = ImVec2(0, 0);
-                    }
-
-                    ImGui::Text("Click any button below to change its key binding:");
-                    ImGui::SameLine(410);
-                    ImGui::BeginDisabled(!can_undo());
-                    if (ImGui::Button("Undo (Ctrl+Z)", ImVec2(105, 24))) {
-                        perform_undo(temp_cfg);
-                    }
-                    ImGui::EndDisabled();
-
-                    ImGui::SameLine(525);
-                    ImGui::BeginDisabled(!can_redo());
-                    if (ImGui::Button("Redo (Ctrl+Y)", ImVec2(105, 24))) {
-                        perform_redo(temp_cfg);
-                    }
-                    ImGui::EndDisabled();
-
-                    ImGui::Spacing();
-
-                    if (ImGui::BeginTable("KeybindTable", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-                        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 195);
-                        ImGui::TableSetupColumn("Primary Key", ImGuiTableColumnFlags_WidthFixed, 130);
-                        ImGui::TableSetupColumn("Secondary Key", ImGuiTableColumnFlags_WidthFixed, 130);
-                        ImGui::TableSetupColumn("Gamepad Button", ImGuiTableColumnFlags_WidthStretch);
-                        ImGui::TableHeadersRow();
-
-                        auto actions = get_action_defs(temp_cfg);
-                        for (size_t i = 0; i < actions.size(); ++i) {
-                            ImGui::TableNextRow();
-
-                            // Action Name
-                            ImGui::TableSetColumnIndex(0);
-                            ImGui::Text("%s", actions[i].name);
-
-                            // Primary Key
-                            ImGui::TableSetColumnIndex(1);
-                            char btn_label[64];
-                            snprintf(btn_label, sizeof(btn_label), "%s##pri%zu",
-                                get_bind_name(*actions[i].primary_key), i);
-                            if (ImGui::Button(btn_label, ImVec2(130, 0))) {
-                                s_rebinding_action = (int)i;
-                                s_rebinding_gamepad = false;
-                                s_rebinding_is_sec = false;
-                                s_rebinding_start_ticks = SDL_GetTicks();
-                                s_escape_held = false;
-                                s_escape_hold_start = 0;
-                                s_last_escape_tap = 0;
-                            }
-
-                            // Secondary Key
-                            ImGui::TableSetColumnIndex(2);
-                            const char *sec_name = actions[i].sec_key && *actions[i].sec_key > 0
-                                ? get_bind_name(*actions[i].sec_key)
-                                : "None";
-                            snprintf(btn_label, sizeof(btn_label), "%s##sec%zu", sec_name, i);
-                            if (ImGui::Button(btn_label, ImVec2(130, 0))) {
-                                s_rebinding_action = (int)i;
-                                s_rebinding_gamepad = false;
-                                s_rebinding_is_sec = true;
-                                s_rebinding_start_ticks = SDL_GetTicks();
-                                s_escape_held = false;
-                                s_escape_hold_start = 0;
-                                s_last_escape_tap = 0;
-                            }
-
-                            // Gamepad
-                            ImGui::TableSetColumnIndex(3);
-                            if (actions[i].pad_btn) {
-                                const char *pad_name = get_pad_name(*actions[i].pad_btn);
-                                snprintf(btn_label, sizeof(btn_label), "%s##pad%zu", pad_name, i);
-                                if (ImGui::Button(btn_label, ImVec2(140, 0))) {
-                                    s_rebinding_action = (int)i;
-                                    s_rebinding_gamepad = true;
-                                    s_rebinding_is_sec = false;
-                                    s_rebinding_start_ticks = SDL_GetTicks();
-                                    s_escape_held = false;
-                                    s_escape_hold_start = 0;
-                                    s_last_escape_tap = 0;
-                                }
-                            } else {
-                                ImGui::TextDisabled("N/A");
-                            }
-                        }
-                        ImGui::EndTable();
-                    }
-
-                    ImGui::EndChild();
-                    ImGui::EndTabItem();
-                }
-
-                // --- TAB 3: SAVE DATA / PROGRESS ---
-                ImGuiTabItemFlags save_flags = (s_settings_tab == 2) ? ImGuiTabItemFlags_SetSelected : 0;
-                if (ImGui::BeginTabItem("Save Data", nullptr, save_flags)) {
-                    s_settings_tab = -1;
-                    ImGui::Spacing();
-                    ImGui::BeginChild("SaveDataChild", ImVec2(660, 420), true);
-
-                    ImGui::TextColored(ImVec4(0.95f, 0.82f, 0.45f, 1.0f), "GAME PROGRESS & SAVE DATA MANAGEMENT");
-                    ImGui::Separator();
-                    ImGui::Spacing();
-                    ImGui::Spacing();
-
-                    bool save_exists = has_save_file();
-                    if (save_exists) {
-                        ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.50f, 1.0f), "Status: Active save file detected");
-                        ImGui::Spacing();
-                        std::string info = get_save_file_info();
-                        ImGui::TextWrapped("%s", info.c_str());
-                        ImGui::Spacing();
-                        ImGui::TextDisabled("Location: %s", get_save_file_path().string().c_str());
-                        ImGui::Spacing();
-                        ImGui::Spacing();
-
-                        ImGui::TextWrapped("Resetting progress will permanently erase your current campaign save file. The game will create a fresh new save on next launch and start over from Chapter 1.");
-                        ImGui::Spacing();
-                        ImGui::Spacing();
-
-                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.18f, 0.18f, 0.95f));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.75f, 0.24f, 0.24f, 1.00f));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.45f, 0.14f, 0.14f, 1.00f));
-                        if (ImGui::Button("Reset progress", ImVec2(150, 36))) {
-                            s_open_reset_confirm = true;
-                        }
-                        ImGui::PopStyleColor(3);
-                        if (ImGui::IsItemHovered()) {
-                            ImGui::SetTooltip("Permanently delete your current save file (POP2SaveData.sts) to restart the game from Chapter 1.");
-                        }
-                    } else {
-                        ImGui::TextColored(ImVec4(0.60f, 0.65f, 0.70f, 1.0f), "Status: No save data found (fresh game state)");
-                        ImGui::Spacing();
-                        ImGui::TextDisabled("When you play the game, save files will be stored in:\n%s",
-                                            (fs::path(s_app_dir) / "Saves").string().c_str());
-                        ImGui::Spacing();
-                        ImGui::Spacing();
-
-                        ImGui::BeginDisabled(true);
-                        ImGui::Button("Reset progress", ImVec2(150, 36));
-                        ImGui::EndDisabled();
-                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                            ImGui::SetTooltip("No active save file exists to delete.");
-                        }
-                    }
-
-                    if (s_reset_toast_ticks > 0 && (SDL_GetTicks() - s_reset_toast_ticks < 5000)) {
-                        ImGui::Spacing();
-                        ImGui::Spacing();
-                        ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.50f, 1.0f), "[+] Save file deleted. Progress has been reset successfully.");
-                    }
-
-                    ImGui::EndChild();
-                    ImGui::EndTabItem();
-                }
-
-                // --- TAB 4: ENHANCEMENTS & SOFT-MODS ---
-                ImGuiTabItemFlags enh_flags = (s_settings_tab == 3) ? ImGuiTabItemFlags_SetSelected : 0;
-                if (ImGui::BeginTabItem("Enhancements", nullptr, enh_flags)) {
-                    s_settings_tab = -1;
-                    ImGui::Spacing();
-                    ImGui::BeginChild("EnhancementsChild", ImVec2(660, 420), true);
-
-                    ImGui::TextColored(ImVec4(0.95f, 0.82f, 0.45f, 1.0f), "PC VISUAL ENHANCEMENTS & SOFT-MODS");
-                    ImGui::Separator();
-                    ImGui::Spacing();
-                    ImGui::TextWrapped("Optional non-destructive enhancements designed to tailor the presentation and UI for modern PC displays while eliminating mobile artifacts.");
-                    ImGui::Spacing();
-                    ImGui::Separator();
-                    ImGui::Spacing();
-
-                    // Section: Main Menu & UI
-                    ImGui::TextColored(ImVec4(0.40f, 0.80f, 1.0f, 1.0f), "User Interface Enhancements");
-                    ImGui::Spacing();
-
-                    ImGui::Checkbox("Clean Main Menu (Hide mobile promo buttons)", &temp_cfg.mod_clean_main_menu);
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("Removes mobile freemium buttons (\"Get More Coins\" and \"Get More Games\") from the bottom of the main menu for a clean PC title experience.");
-                    }
-                    ImGui::Spacing();
-                    ImGui::Indent(28.0f);
-                    ImGui::TextDisabled("Removes \"Get More Coins\" and \"Get More Games\" buttons from the main menu.");
-                    ImGui::Unindent(28.0f);
-
-                    ImGui::Spacing();
-
-                    ImGui::Checkbox("Clean Shop (Remove \"+\" coin button & freemium popups)", &temp_cfg.mod_clean_shop);
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("Removes the \"+\" button beside the coin counter and suppresses \"Need more coins\" and offerwall promo popups for an unobtrusive store experience.");
-                    }
-                    ImGui::Spacing();
-                    ImGui::Indent(28.0f);
-                    ImGui::TextDisabled("Hides \"+\" coin button, suppresses \"Need more coins\" popup, and blocks ads.");
-                    ImGui::Unindent(28.0f);
-
-                    ImGui::Spacing();
-
-                    ImGui::Checkbox("Clean Social & Level Complete (Remove Facebook & share UI)", &temp_cfg.mod_clean_level_complete);
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("Removes Facebook social buttons, level end share cards, the Friends menu in Extras, and Achievement share icons for an authentic PC experience.");
-                    }
-                    ImGui::Spacing();
-                    ImGui::Indent(28.0f);
-                    ImGui::TextDisabled("Hides Facebook links, Friends menu, and social share buttons across all menus.");
-                    ImGui::Unindent(28.0f);
-
-                    ImGui::Spacing();
-
-                    ImGui::Checkbox("Clean Touch Controls (Hide on-screen touch buttons)", &temp_cfg.mod_clean_touch_hud);
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("Removes all floating on-screen mobile touch controls during gameplay for an uncluttered PC display. Keyboard and gamepad controls remain fully functional.");
-                    }
-                    ImGui::Spacing();
-                    ImGui::Indent(28.0f);
-                    ImGui::TextDisabled("Hides all on-screen touch buttons (joystick, action, potion, stealth walk) during gameplay.");
-                    ImGui::Unindent(28.0f);
-
-                    ImGui::Spacing();
-                    ImGui::Separator();
-                    ImGui::Spacing();
-
-                    ImGui::TextColored(ImVec4(0.60f, 0.65f, 0.70f, 1.0f), "More soft-mod enhancements will be introduced in future updates.");
-
-                    ImGui::EndChild();
-                    ImGui::EndTabItem();
-                }
-                ImGui::EndTabBar();
-            }
-        }
-
-        // --- VIEW: ASSET EXTRACTION (Modeled after Loading.png) ---
-        else if (s_view == VIEW_EXTRACTING) {
-            float progress = s_extract_progress.load();
-            std::string status_msg;
-            {
-                std::lock_guard<std::mutex> lock(s_extract_mutex);
-                status_msg = s_extract_status;
-            }
-
-            ImGui::SetCursorPos(ImVec2(100, 160));
-            ImGui::BeginChild("ExtractModal", ImVec2(650, 240), true);
-
-            ImGui::TextColored(ImVec4(0.95f, 0.82f, 0.45f, 1.0f), "PRINCE OF PERSIA: ASSET EXTRACTION");
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Spacing();
-
-            ImGui::Text("Extracting game assets from APK package...");
-            ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), "%s", status_msg.c_str());
-            ImGui::Spacing();
-
-            // Segmented Progress Bar
-            draw_segmented_progress_bar(progress, 620, 24);
-
-            ImGui::Spacing();
-            ImGui::Text("Progress: %3.0f%%", progress * 100.0f);
-
-            if (s_extract_done.load()) {
-                ImGui::Spacing();
-                if (s_extract_success.load()) {
-                    ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.50f, 1.0f), "Success! All assets unpacked and configured.");
-                    if (ImGui::Button("Continue to Launcher", ImVec2(180, 36))) {
-                        s_view = VIEW_MAIN;
-                    }
-                } else {
-                    ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Extraction encountered an error!");
-                    if (ImGui::Button("Back", ImVec2(120, 36))) {
-                        s_view = VIEW_MAIN;
-                    }
-                }
-            }
-
-            ImGui::EndChild();
+        if (s_view == VIEW_MAIN) {
+            if (!draw_main_view(temp_cfg)) running = false;
+        } else {
+            draw_settings_view(temp_cfg);
         }
 
         // --- MODAL POPUP: RESET PROGRESS CONFIRMATION ---
@@ -1603,7 +1477,7 @@ int main(int argc, char *argv[]) {
             s_open_reset_confirm = false;
         }
 
-        ImVec2 center = ImVec2((float)WIN_W * 0.5f, (float)WIN_H * 0.5f);
+        ImVec2 center = sv(LAYOUT_W * 0.5f, LAYOUT_H * 0.5f);
         ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (ImGui::BeginPopupModal("Reset Progress?", NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.40f, 0.40f, 1.0f));
@@ -1618,15 +1492,15 @@ int main(int argc, char *argv[]) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.70f, 0.20f, 0.20f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.85f, 0.25f, 0.25f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.55f, 0.15f, 0.15f, 1.0f));
-            if (ImGui::Button("Yes, Delete Save File", ImVec2(175, 34))) {
+            if (ImGui::Button("Yes, Delete Save File", sv(175, 28))) {
                 delete_save_data();
                 s_reset_toast_ticks = SDL_GetTicks();
                 ImGui::CloseCurrentPopup();
             }
             ImGui::PopStyleColor(3);
 
-            ImGui::SameLine(0, 15);
-            if (ImGui::Button("Cancel", ImVec2(100, 34))) {
+            ImGui::SameLine(0, sf(15));
+            if (ImGui::Button("Cancel", sv(100, 28))) {
                 ImGui::CloseCurrentPopup();
             }
 
@@ -1636,8 +1510,8 @@ int main(int argc, char *argv[]) {
         ImGui::End();
 
         ImGui::Render();
-        glViewport(0, 0, WIN_W, WIN_H);
-        glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
+        glViewport(0, 0, win_w, win_h);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 
@@ -1645,12 +1519,9 @@ int main(int argc, char *argv[]) {
 
         static int s_rendered_frames = 0;
         if (screenshot_path && ++s_rendered_frames >= 10) {
-            save_gl_screenshot(screenshot_path, WIN_W, WIN_H);
+            save_gl_screenshot(screenshot_path, win_w, win_h);
             running = false;
         }
-
-        s_on_controls_tab = s_on_controls_tab_next;
-        s_on_controls_tab_next = false;
 
         SDL_Delay(16);
     }
