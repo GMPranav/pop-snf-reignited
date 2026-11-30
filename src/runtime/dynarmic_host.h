@@ -15,6 +15,9 @@ typedef struct dynarmic_host_s dynarmic_host_t;
 dynarmic_host_t *dynarmic_host_create(elf32_image_t *img);
 void dynarmic_host_destroy(dynarmic_host_t *host);
 
+/* PC and LR of the most recent guest -> host call. Safe to read from any thread. */
+void dynarmic_host_last_call(const dynarmic_host_t *host, uint32_t *pc, uint32_t *lr);
+
 /* Call guest function at given virtual address, returning R0 */
 uint32_t dynarmic_call(dynarmic_host_t *host, uint32_t entry_point, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3);
 
@@ -24,7 +27,6 @@ uint32_t dynarmic_call_stack(dynarmic_host_t *host, uint32_t entry_point, uint32
 /* Host-call profiler: times every guest->host bridge call (file reads, GL uploads, audio...) so slow frames can be
  * attributed. Off by default (adds two timer reads per call); enabled with PerfProfile = 1 in config.ini. */
 void    host_prof_enable(int on);
-int     host_prof_enabled(void);
 void    host_prof_frame_reset(void);                 /* call at the start of each frame */
 int64_t host_prof_frame_total_us(void);              /* time spent inside host calls this frame */
 uint32_t host_prof_frame_calls(void);

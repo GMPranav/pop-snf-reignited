@@ -1,14 +1,14 @@
 #ifndef SOFT_MODS_H
 #define SOFT_MODS_H
+/* Optional, non-destructive changes to the presentation and menus, applied to the running engine. */
 
-#include <stdint.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include "elf32/elf32_loader.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#include "elf32_loader.h"
 
 typedef struct {
     bool clean_main_menu;      // Hide "Get More Coins" & "Get More Games" mobile promo UI
@@ -20,22 +20,14 @@ typedef struct {
 // Initialize the soft-mods subsystem with the active configuration
 void soft_mods_init(const soft_mods_config_t *cfg);
 
-// Update runtime configuration if modified dynamically
-void soft_mods_set_config(const soft_mods_config_t *cfg);
+// Apply guest memory patches once after ELF loading. Returns false, writing nothing and describing the problem in
+// error[error_size], if a patch site does not hold the expected original instructions.
+bool soft_mods_apply_patches(elf32_image_t *img, uint32_t module_base, char *error, size_t error_size);
 
-// Retrieve active soft-mods configuration
-const soft_mods_config_t* soft_mods_get_config(void);
+// Per frame: evaluate the gameplay state and apply the HUD soft-mods when player 0 exists
+void soft_mods_apply_hud(elf32_image_t *img, uint32_t p0_hud, uint32_t p0_scene);
 
-// Apply guest memory patches once after ELF loading
-void soft_mods_apply_patches(elf32_image_t *img);
-
-// Apply active HUD soft-mods on each frame when p0 is available
-void soft_mods_apply_hud(elf32_image_t *img, uint32_t p0, uint32_t p0_hud, uint32_t p0_scene);
-
-// Update or evaluate active gameplay state using authoritative MainAI state machine
-void soft_mods_update_gameplay_state(elf32_image_t *img, uint32_t p0, uint32_t p0_scene);
-
-// Patch compressed texture in-place if Clean Shop mod is enabled and texture matches UI_mainmenu_store
+// Patch a compressed texture upload in place (title logo; shop texture when Clean Shop is enabled)
 void soft_mods_patch_compressed_texture(int level, int w, int h, int imageSize, void *data);
 
 // Returns true if the game is currently in active gameplay (in-game level with controls active and unpaused)

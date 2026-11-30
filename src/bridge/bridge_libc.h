@@ -33,7 +33,6 @@ svc_handler_fn bridge_libc_lookup(const char *name);
 uint32_t bridge_libc_get_heap_used_mb(void);
 uint64_t bridge_libc_get_malloc_count(void);
 uint64_t bridge_libc_get_free_count(void);
-uint32_t bridge_libc_get_stk_vfd_count(void);
 
 /* Clean up in-memory temporary VFS buffers */
 void bridge_libc_cleanup_mem_vfs(void);

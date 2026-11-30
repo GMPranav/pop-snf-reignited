@@ -1,0 +1,4 @@
+// Resources of the unit test executables: the application manifest only
+#include <windows.h>
+
+1 24 "app.manifest"

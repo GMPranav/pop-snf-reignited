@@ -18,19 +18,19 @@
 #include <algorithm>
 #include <unordered_map>
 
-constexpr uint32_t HALT_SENTINEL_LR = 0x00000800u;
 constexpr uint32_t HALT_SVC_ARM     = 0x0000DEADu;
 constexpr uint32_t HALT_SVC_THUMB   = 0x000000ADu;
 
 /* INVARIANT: Single-threaded, non-reentrant guest execution model.
- * g_guest_lr and g_guest_pc hold SVC dispatch context for the currently
- * executing host bridge function. Bridge handlers MUST NOT make nested/reentrant
- * calls into guest code (nested jit->Run()), as doing so would overwrite these
- * globals. If reentrant guest invocation is ever needed in the future, these
- * must be converted into a thread-local execution context stack. */
-uint32_t g_guest_lr = 0;
-uint32_t g_guest_pc = 0;
+ * g_guest_lr and g_guest_pc (bridge/guest_context.c) hold the SVC dispatch context of the currently executing
+ * host bridge function. Bridge handlers MUST NOT make nested/reentrant calls into guest code (nested jit->Run()),
+ * as doing so would overwrite these globals. If reentrant guest invocation is ever needed, they must become a
+ * thread-local execution context stack. */
 extern bool g_debug_mode;
+
+/* The same context for other threads (the debug watchdog) */
+static std::atomic<uint32_t> s_last_svc_pc{0};
+static std::atomic<uint32_t> s_last_svc_lr{0};
 
 /* ---- Host-call profiler (see dynarmic_host.h) ---- */
 #ifdef _WIN32
@@ -61,31 +61,41 @@ static inline int64_t prof_now(void) {
 #endif
 }
 
-/* ---- Guest PC sampler: while profiling, a thread reads the guest program counter about once a millisecond.
- * Samples of slow frames are aggregated and mapped to the nearest exported function, showing where guest time goes. */
+/* ---- Guest PC sampler: while profiling, a thread ticks about once a millisecond.
+ * Dynarmic's registers may only be read while the JIT is stopped, so a tick during guest execution asks the JIT to
+ * halt (HaltExecution is safe to call from another thread); the guest thread records the PC and resumes.
+ * A tick during a host call is only counted. Samples of slow frames are aggregated and mapped to the nearest
+ * exported function, showing where guest time goes. */
+constexpr Dynarmic::HaltReason HALT_FOR_SAMPLE = Dynarmic::HaltReason::UserDefined2;
 static std::atomic<bool>     s_samp_run{false};
 static std::atomic<bool>     s_samp_frame_on{false};
-static std::atomic<int>      s_samp_in_host{0};
-static std::atomic<bool>     s_samp_in_guest{false};   /* inside jit->Run() */
-static std::atomic<uint32_t> s_samp_n{0};
-constexpr uint32_t SAMP_CAP = 1u << 15;
-static uint32_t              s_samp_buf[SAMP_CAP];            /* this frame: guest pc, or 0 = inside a host call */
-static std::unordered_map<uint32_t, uint32_t> s_samp_agg;    /* pc>>4 -> count, slow frames since last reset */
-static uint32_t              s_samp_agg_total = 0, s_samp_agg_host = 0;
-static Dynarmic::A32::Jit   *s_samp_jit = nullptr;
+static std::atomic<bool>     s_samp_in_host{false};
+static std::atomic<bool>     s_samp_in_guest{false};          /* inside jit->Run() */
+static std::atomic<uint32_t> s_samp_host_hits{0};             /* this frame: ticks that fell in a host call */
+static std::atomic<Dynarmic::A32::Jit *> s_samp_jit{nullptr};
 static std::thread           s_samp_thread;
+constexpr size_t             SAMP_CAP = 1u << 15;
+static std::vector<uint32_t> s_samp_pcs;                      /* this frame; guest thread only */
+static std::unordered_map<uint32_t, uint32_t> s_samp_agg;     /* pc>>4 -> count, slow frames since last reset */
+static uint32_t              s_samp_agg_total = 0, s_samp_agg_host = 0;
 
 static void sampler_main() {
     while (s_samp_run.load(std::memory_order_relaxed)) {
 #ifdef _WIN32
         Sleep(1);
 #endif
-        if (!s_samp_frame_on.load(std::memory_order_relaxed) || !s_samp_jit || !s_samp_in_guest.load(std::memory_order_relaxed)) continue;
-        uint32_t i = s_samp_n.load(std::memory_order_relaxed);
-        if (i >= SAMP_CAP) continue;
-        s_samp_buf[i] = s_samp_in_host.load(std::memory_order_relaxed) ? 0u : s_samp_jit->Regs()[15];
-        s_samp_n.store(i + 1, std::memory_order_release);
+        Dynarmic::A32::Jit *jit = s_samp_jit.load(std::memory_order_acquire);
+        if (!jit || !s_samp_frame_on.load(std::memory_order_relaxed) || !s_samp_in_guest.load(std::memory_order_relaxed)) {
+            continue;
+        }
+        if (s_samp_in_host.load(std::memory_order_relaxed)) s_samp_host_hits.fetch_add(1, std::memory_order_relaxed);
+        else jit->HaltExecution(HALT_FOR_SAMPLE);
     }
+}
+
+static void sampler_stop() {
+    s_samp_run.store(false);
+    if (s_samp_thread.joinable()) s_samp_thread.join();
 }
 
 struct ProfSym { uint32_t value, size; const char *name; };
@@ -117,11 +127,11 @@ static const char *prof_sym_for_pc(uint32_t pc) {
 
 void host_prof_enable(int on) {
     if (on && !s_samp_run.load()) {
+        s_samp_pcs.reserve(SAMP_CAP);
         s_samp_run.store(true);
         s_samp_thread = std::thread(sampler_main);
-        s_samp_thread.detach();
     } else if (!on) {
-        s_samp_run.store(false);
+        sampler_stop();
     }
     s_prof_on = on != 0;
 #ifdef _WIN32
@@ -130,10 +140,10 @@ void host_prof_enable(int on) {
     s_prof_qpf = f.QuadPart ? f.QuadPart : 1;
 #endif
 }
-int host_prof_enabled(void) { return s_prof_on ? 1 : 0; }
 
 void host_prof_frame_reset(void) {
-    s_samp_n.store(0, std::memory_order_relaxed);
+    s_samp_pcs.clear();
+    s_samp_host_hits.store(0, std::memory_order_relaxed);
     s_samp_frame_on.store(s_prof_on, std::memory_order_relaxed);
     for (uint32_t i = 0; i < s_prof_ntouched; ++i) {
         s_prof_us[s_prof_touched[i]] = 0;
@@ -194,12 +204,10 @@ int host_prof_frame_top(int n, char *buf, size_t bufsz) {
 
 void host_prof_aggregate_frame(void) {
     s_samp_frame_on.store(false, std::memory_order_relaxed);
-    uint32_t n = std::min<uint32_t>(s_samp_n.load(std::memory_order_acquire), SAMP_CAP);
-    for (uint32_t i = 0; i < n; ++i) {
-        s_samp_agg_total++;
-        if (s_samp_buf[i] == 0) s_samp_agg_host++;
-        else s_samp_agg[s_samp_buf[i] >> 4]++;
-    }
+    const uint32_t host_hits = s_samp_host_hits.load(std::memory_order_relaxed);
+    s_samp_agg_host += host_hits;
+    s_samp_agg_total += host_hits + (uint32_t)s_samp_pcs.size();
+    for (uint32_t pc : s_samp_pcs) s_samp_agg[pc >> 4]++;
     for (uint32_t i = 0; i < s_prof_ntouched; ++i) {
         uint16_t idx = s_prof_touched[i];
         s_agg_us[idx] += s_prof_us[idx];
@@ -326,6 +334,8 @@ public:
         uint32_t idx = swi_num;
         g_guest_lr = jit->Regs()[14];
         g_guest_pc = jit->Regs()[15];
+        s_last_svc_pc.store(g_guest_pc, std::memory_order_relaxed);
+        s_last_svc_lr.store(g_guest_lr, std::memory_order_relaxed);
         if (idx < handlers.size() && handlers[idx]) {
             uint32_t r0 = jit->Regs()[0];
             uint32_t r1 = jit->Regs()[1];
@@ -336,9 +346,9 @@ public:
             uint32_t ret;
             if (s_prof_on) {
                 int64_t t0 = prof_now();
-                s_samp_in_host.store(1, std::memory_order_relaxed);
+                s_samp_in_host.store(true, std::memory_order_relaxed);
                 ret = handlers[idx](img, r0, r1, r2, r3, sp);
-                s_samp_in_host.store(0, std::memory_order_relaxed);
+                s_samp_in_host.store(false, std::memory_order_relaxed);
                 prof_record(idx, prof_now() - t0);
             } else {
                 ret = handlers[idx](img, r0, r1, r2, r3, sp);
@@ -374,7 +384,7 @@ struct dynarmic_host_s {
     dynarmic_host_s(elf32_image_t *image)
         : img(image),
           callbacks(image),
-          stack_top((image && image->mem_size >= 0x01000000u) ? ((image->mem_size - 64u) & ~7u) : 0x01FFFFF0u) {}
+          stack_top((image->mem_size - 64u) & ~7u) {} /* the stack grows down from the top of guest memory */
 };
 
 dynarmic_host_t *dynarmic_host_create(elf32_image_t *img) {
@@ -386,23 +396,27 @@ dynarmic_host_t *dynarmic_host_create(elf32_image_t *img) {
         host->page_table[i] = (i < num_pages) ? img->mem : nullptr;
     }
 
-    // Write HALT sentinel instructions at HALT_SENTINEL_LR (0x00000800)
+    // Write the HALT sentinel instructions every guest call returns to
     uint32_t arm_svc = 0xEF000000u | HALT_SVC_ARM;
-    memcpy(img->mem + HALT_SENTINEL_LR, &arm_svc, 4);
+    memcpy(img->mem + GUEST_HALT_SENTINEL_ADDR, &arm_svc, 4);
     uint16_t thumb_svc = 0xDF00u | (uint16_t)HALT_SVC_THUMB;
-    memcpy(img->mem + HALT_SENTINEL_LR + 4, &thumb_svc, 2);
+    memcpy(img->mem + GUEST_HALT_SENTINEL_ADDR + 4, &thumb_svc, 2);
 
     Dynarmic::A32::UserConfig config;
     config.callbacks = &host->callbacks;
     config.page_table = &host->page_table;
     config.absolute_offset_page_table = true;
     config.processor_id = 0;
+    // Linked blocks look at the halt flag only when cycle counting is off; with it on, a sampling request would not
+    // be seen inside a tight guest loop and the profile would miss exactly the hottest code. (Profiling is enabled
+    // before the host is created, see perf_open_log.)
+    config.enable_cycle_counting = !s_prof_on;
 
     host->jit = std::make_unique<Dynarmic::A32::Jit>(config);
     host->callbacks.jit = host->jit.get();
     host->callbacks.InitHandlers();
     s_prof_img = img;
-    s_samp_jit = host->jit.get();
+    s_samp_jit.store(host->jit.get(), std::memory_order_release);
 
     // Set initial stack pointer
     host->jit->Regs()[13] = host->stack_top;
@@ -415,7 +429,29 @@ dynarmic_host_t *dynarmic_host_create(elf32_image_t *img) {
 }
 
 void dynarmic_host_destroy(dynarmic_host_t *host) {
+    sampler_stop(); /* the sampler uses the JIT: join it before the JIT goes away */
+    s_samp_jit.store(nullptr, std::memory_order_release);
+    s_prof_on = false;
     delete host;
+}
+
+void dynarmic_host_last_call(const dynarmic_host_t *host, uint32_t *pc, uint32_t *lr) {
+    (void)host;
+    if (pc) *pc = s_last_svc_pc.load(std::memory_order_relaxed);
+    if (lr) *lr = s_last_svc_lr.load(std::memory_order_relaxed);
+}
+
+/* Runs the guest until the call returns to the halt sentinel, taking profiler samples on the way */
+static void run_guest(Dynarmic::A32::Jit *jit) {
+    s_samp_in_guest.store(true, std::memory_order_relaxed);
+    for (;;) {
+        const Dynarmic::HaltReason reason = jit->Run();
+        if (!Dynarmic::Has(reason, HALT_FOR_SAMPLE)) break;
+        jit->ClearHalt(HALT_FOR_SAMPLE);
+        if (s_samp_pcs.size() < SAMP_CAP) s_samp_pcs.push_back(jit->Regs()[15]);
+        if (Dynarmic::Has(reason, Dynarmic::HaltReason::UserDefined1)) break; /* the call returned as well */
+    }
+    s_samp_in_guest.store(false, std::memory_order_relaxed);
 }
 
 uint32_t dynarmic_call(dynarmic_host_t *host, uint32_t entry_point, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
@@ -436,13 +472,11 @@ uint32_t dynarmic_call(dynarmic_host_t *host, uint32_t entry_point, uint32_t r0,
     jit->Regs()[1] = r1;
     jit->Regs()[2] = r2;
     jit->Regs()[3] = r3;
-    jit->Regs()[14] = HALT_SENTINEL_LR; // LR
+    jit->Regs()[14] = GUEST_HALT_SENTINEL_ADDR; // LR
     jit->Regs()[15] = entry_point & ~1u; // PC
 
     jit->ClearHalt();
-    s_samp_in_guest.store(true, std::memory_order_relaxed);
-    jit->Run();
-    s_samp_in_guest.store(false, std::memory_order_relaxed);
+    run_guest(jit);
 
     // Reset SP
     jit->Regs()[13] = host->stack_top;
@@ -476,13 +510,11 @@ uint32_t dynarmic_call_stack(dynarmic_host_t *host, uint32_t entry_point, uint32
     jit->Regs()[1] = r1;
     jit->Regs()[2] = r2;
     jit->Regs()[3] = r3;
-    jit->Regs()[14] = HALT_SENTINEL_LR;
+    jit->Regs()[14] = GUEST_HALT_SENTINEL_ADDR;
     jit->Regs()[15] = entry_point & ~1u;
 
     jit->ClearHalt();
-    s_samp_in_guest.store(true, std::memory_order_relaxed);
-    jit->Run();
-    s_samp_in_guest.store(false, std::memory_order_relaxed);
+    run_guest(jit);
 
     // Reset SP
     jit->Regs()[13] = host->stack_top;

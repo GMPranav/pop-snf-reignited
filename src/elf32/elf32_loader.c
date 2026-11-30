@@ -42,7 +42,7 @@ elf32_image_t *elf32_image_create(uint32_t mem_size) {
     img->trampoline_base = GUEST_TRAMPOLINE_BASE;
     img->trampoline_count = 0;
     img->data_import_count = 0;
-    img->next_module_base = 0x01000000u; // Start modules at 16 MB
+    img->next_module_base = GUEST_MODULE_BASE;
 
     img->module_capacity = 8;
     img->modules = (elf32_module_t *)calloc(img->module_capacity, sizeof(elf32_module_t));
@@ -73,7 +73,7 @@ void elf32_image_destroy(elf32_image_t *img) {
 uint32_t elf32_add_trampoline(elf32_image_t *img, const char *name) {
     for (uint32_t i = 0; i < img->trampoline_count; ++i) {
         if (strcmp(img->trampoline_names[i], name) == 0) {
-            return img->trampoline_base + i * 8;
+            return img->trampoline_base + i * GUEST_TRAMPOLINE_STRIDE;
         }
     }
     if (img->trampoline_count >= GUEST_TRAMPOLINE_MAX) {
@@ -85,9 +85,10 @@ uint32_t elf32_add_trampoline(elf32_image_t *img, const char *name) {
     // Write ARM instructions: SVC #idx (0xEF000000 | idx) followed by BX LR (0xE12FFF1E)
     uint32_t svc_inst = 0xEF000000u | (idx & 0x00FFFFFFu);
     uint32_t bx_lr    = 0xE12FFF1Eu;
-    write32(img->mem + img->trampoline_base + idx * 8, svc_inst);
-    write32(img->mem + img->trampoline_base + idx * 8 + 4, bx_lr);
-    return img->trampoline_base + idx * 8;
+    uint32_t slot = img->trampoline_base + idx * GUEST_TRAMPOLINE_STRIDE;
+    write32(img->mem + slot, svc_inst);
+    write32(img->mem + slot + 4, bx_lr);
+    return slot;
 }
 
 static uint32_t get_or_create_data_import(elf32_image_t *img, const char *name) {
@@ -102,7 +103,7 @@ static uint32_t get_or_create_data_import(elf32_image_t *img, const char *name) 
     }
     uint32_t idx = img->data_import_count++;
     img->data_import_names[idx] = dup_str(name);
-    uint32_t addr = GUEST_DATA_IMPORT_BASE + idx * 1024; // 1024 bytes per slot
+    uint32_t addr = GUEST_DATA_IMPORT_BASE + idx * GUEST_DATA_IMPORT_STRIDE;
     img->data_import_addrs[idx] = addr;
 
     // Special initialization for known data symbols
@@ -401,28 +402,7 @@ elf32_module_t *elf32_load_module(elf32_image_t *img, const char *filepath, uint
     return mod;
 }
 
-void elf32_call_init_array(elf32_image_t *img, elf32_module_t *mod, void (*call_fn)(uint32_t addr)) {
-    if (!mod->init_array || mod->init_array_count == 0) return;
-    for (uint32_t i = 0; i < mod->init_array_count; ++i) {
-        uint32_t fn_addr = mod->init_array[i];
-        if (fn_addr != 0 && fn_addr != 0xFFFFFFFFu) {
-            call_fn(fn_addr);
-        }
-    }
-}
-
 elf32_module_t *elf32_get_module(const elf32_image_t *img, uint32_t index) {
     if (!img || index >= img->module_count) return NULL;
     return &img->modules[index];
-}
-
-int elf32_find_module_index(const elf32_image_t *img, const char *name) {
-    if (!img || !name) return -1;
-    for (uint32_t i = 0; i < img->module_count; ++i) {
-        if (img->modules[i].name && (strcmp(img->modules[i].name, name) == 0 ||
-                                     strstr(img->modules[i].name, name) != NULL)) {
-            return (int)i;
-        }
-    }
-    return -1;
 }

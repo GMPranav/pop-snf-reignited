@@ -1,134 +1,152 @@
-# Reconstructing the Project Folder After Cloning
+# Setting up from a fresh clone
 
-The git repo only contains source, build scripts, and vendored prebuilt developer libraries - see `WORKSPACE_GUIDE.md` for details. Toolchains, game assets, and build outputs are regenerated or obtained locally.
+You need 64-bit Windows 10 or 11, PowerShell, and a legally obtained Android `.apk` of Prince of Persia: The Shadow and the Flame. The repository holds the source, the build scripts and the prebuilt libraries it links against; the toolchain, the game files and the build output are created locally.
 
-## Clone
+## 1. Clone
+
 ```powershell
 git clone <repo-url> "SnF PC Port"
+```
+
+```powershell
 cd "SnF PC Port"
 ```
 
-## Get the Toolchain
-Not committed to the repository:
+## 2. Get the toolchain
+
 ```powershell
-# (or put both in one shared folder for all the ports and set the CPP_DEPS_DIR environment variable to it: build.ps1 / build.bat look in tools/ first, then there, then PATH)
-# Download portable w64devkit and portable CMake, unzip into:
-tools/w64devkit/
-tools/cmake/
+.\setup.ps1
 ```
-(Pin GCC 16.2.0 and CMake 4.4.2 for reproducibility.)
 
-Set the toolchain in your current PowerShell session:
+This downloads into `tools\`, verifying each archive against the SHA-256 recorded in the script:
+
+| Tool | Version |
+| :--- | :--- |
+| w64devkit (MinGW-w64 GCC) | 2.9.1 (GCC 16.2.0) |
+| CMake | 4.4.3 |
+| Ninja | 1.13.2 |
+
+Nothing is installed system-wide. If PowerShell refuses to run scripts, see `Get-Help about_Execution_Policies`.
+
+To use your own copies instead, put `cmake`, `g++` and `ninja` (or only `mingw32-make`) on `PATH`. The build scripts look in `tools\` first, then in the folder named by the optional `CPP_DEPS_DIR` environment variable (same layout as `tools\`), then on `PATH`. Without Ninja they use the `MinGW Makefiles` generator.
+
+The prebuilt `libdynarmic.a` is a MinGW GCC C++ library, so MSVC cannot build this project.
+
+## 3. Build
+
 ```powershell
-$env:PATH = "$PWD\tools\w64devkit\bin;$PWD\tools\cmake\bin;" + $env:PATH
+.\build.ps1
 ```
 
-## Verify Vendored third_party/ Paths
-`third_party/` uses vendored headers and prebuilt libraries to eliminate Boost and Dynarmic build trees from everyday compilation:
-```
-third_party/SDL2/x86_64-w64-mingw32/include/
-third_party/SDL2/x86_64-w64-mingw32/lib/libSDL2.dll.a
-third_party/SDL2/x86_64-w64-mingw32/bin/SDL2.dll
-third_party/openal/include/
-third_party/openal/libs/Win64/libOpenAL32.dll.a
-third_party/openal/bin/Win64/soft_oal.dll
-third_party/dynarmic/include/
-third_party/dynarmic/lib/windows-x64/libdynarmic.a
-```
+| Option (`build.ps1`) | `build.bat` | Effect |
+| :--- | :--- | :--- |
+| `-debug` | `--debug` | Debug build: logging, telemetry, scripted test options |
+| `-clean` | `--clean` | Delete `build_app\` first |
+| `-test` | `--test` | Run the unit tests afterwards |
+| `-harness` | `--harness` | Add the scripted test options to a release build |
+| `-apk <file>` | `--apk <file>` | Extract the game assets from your APK into `game\` |
 
-## Compile the Binaries
+Both executables, `SDL2.dll` and `OpenAL32.dll` are copied to `game\`.
 
-### Option 1: Using the Automated Build Scripts (Recommended)
-```cmd
-:: Production build (default, lean, silent, zero logging overhead):
-.\build.bat
+Manual CMake, if you prefer:
 
-:: Or Debug build (with telemetry, profiler, and call-site leak tracking):
-.\build.bat --debug
-```
-*Or in PowerShell:*
 ```powershell
-.\build.ps1          # Production
-.\build.ps1 -debug   # Debug
+$env:PATH = "$PWD\tools\w64devkit\bin;$PWD\tools\cmake\bin;$PWD\tools\ninja;" + $env:PATH
 ```
 
-### Option 2: Manual CMake Commands
 ```powershell
-# Production (default):
-cmake -B build_app -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_DEBUG=OFF
-cmake --build build_app
+cmake -B build_app -G Ninja -DCMAKE_BUILD_TYPE=Release
+```
 
-# Or Debug:
-cmake -B build_app -G Ninja -DCMAKE_BUILD_TYPE=Debug -DENABLE_DEBUG=ON
+```powershell
 cmake --build build_app
 ```
-This compiles `src/`, links against the vendored libraries (Dynarmic, SDL2, OpenAL, OpenGL), and auto-deploys `PoPSnF_Reignited.exe`, `PoPSnF_Launcher.exe`, `SDL2.dll`, and `OpenAL32.dll` directly into `game/`.
 
-## Provide the Original Game Data (1-Click APK Extraction)
-A legally obtained copy of the original Android release (`.apk` file) is required:
-
-### Option A: Via the Launcher (GUI)
-1. Launch `.\game\PoPSnF_Launcher.exe`.
-2. Click **"Extract Game Assets"** (or click "Launch the game!", which prompts automatically if assets are missing).
-3. Select your `.apk` file in the Windows file dialog.
-4. The launcher unpacks `libS3DClient.so`, `S3DMain.stk`, and `app_splash.png` directly into `game/` in **under 1 second**.
-
-### Option B: Via Command Line (Headless)
 ```powershell
-.\game\PoPSnF_Launcher.exe --extract "path\to\PrinceOfPersia_ShadowAndFlame.apk"
+ctest --test-dir build_app --output-on-failure
 ```
 
-> [!NOTE]
-> **Pristine STK-Only Runtime**: Unlike older builds, **no loose asset folders** (`Resources/`, `Models/`, `Scenes/`, `Games/`, etc.) are needed. The engine streams all 4,617 game assets directly from `S3DMain.stk` via our Virtual File System bridge.
+## 4. Provide the game files
 
-## Run and Configure
-Launch the configuration utility:
+Any one of:
+
+- In the launcher: **Extract Game Assets**, then pick your `.apk`.
+- As part of the build: `.\build.ps1 -apk "C:\path\to\your.apk"`.
+- From the command line: `.\game\PoPSnF_Launcher.exe --extract "C:\path\to\your.apk"`.
+
+Extraction writes into the launcher's folder:
+
+| File | From the APK | Required |
+| :--- | :--- | :--- |
+| `libS3DClient.so` | `lib/armeabi-v7a/libS3DClient.so` | yes |
+| `S3DMain.stk` | `assets/S3DMain.smf` | yes |
+| `app_splash.png` | `res/drawable*/app_splash.png` | no (startup splash only) |
+
+The game reads all of its assets from `S3DMain.stk`; no loose asset folders are needed. Folders and file names may contain non-English characters.
+
+### Supported version
+
+Exactly one build of `libS3DClient.so` is supported, because the port patches it and reads its internal structures at fixed offsets:
+
+```
+size    10678148 bytes
+SHA-256 8161a1701bb6d4fd596421b00756e6c6b1781d6025b773ee4a2d06d8f1bd606e
+```
+
+An APK with a different library is rejected before anything is written. If you want to experiment anyway, pass `--allow-unknown-engine` to both the launcher (`--extract`) and the game. Every patch still checks the original instructions and stops the game if they differ.
+
+## 5. Run
+
 ```powershell
 .\game\PoPSnF_Launcher.exe
 ```
-From here you can customize display resolutions (up to 4K), toggle Fullscreen/VSync, set MSAA antialiasing and Anisotropic filtering, remap keyboard/mouse/gamepad controls with conflict swapping and undo/redo, and launch the game.
 
-Or start the game directly:
+or start the game directly:
+
 ```powershell
 .\game\PoPSnF_Reignited.exe
 ```
 
 ---
 
-## What is NOT in the Repository, and Why
+## What is not in the repository
 
 | Excluded | Reason |
 | :--- | :--- |
-| `game/` | Compiled output + Ubisoft's copyrighted game assets |
-| `ref_assets/` | Original copyrighted platform dumps (APK/IPA/STK) |
-| `tools/` | Large portable toolchain binaries (GCC/CMake) |
-| `build_app/` | CMake build directory, fully reproducible from `src/` + `CMakeLists.txt` |
-| `screenshots/`, `*.log`, `*.xkv` | Generated runtime and test output |
+| `game/` | Build output and Ubisoft's game files |
+| `ref_assets/`, `*.apk` | Copyrighted platform dumps |
+| `tools/` binaries | Downloaded by `setup.ps1` (the utility scripts in `tools/` are tracked) |
+| `build_app/` | CMake build directory |
+| `screenshots/`, `*.log`, `*.xkv` | Generated output |
 
 ---
 
-## Appendix: Rebuilding the Precompiled Dynarmic Fat Archive
+## Appendix: rebuilding the vendored Dynarmic library
 
-Boost and Dynarmic sources are omitted from the repo to keep the directory lean. If you need to regenerate `third_party/dynarmic/lib/windows-x64/libdynarmic.a` from upstream source:
+Boost and the Dynarmic sources are not vendored. To regenerate `third_party/dynarmic/lib/windows-x64/libdynarmic.a`:
 
-1. **Obtain Sources**:
+1. Get the sources, and the Boost 1.84.0 headers in `temp_boost`:
+
    ```powershell
-   git clone --recursive [https://github.com/merryhime/dynarmic.git](https://github.com/merryhime/dynarmic.git) temp_dynarmic
-   # Provide Boost 1.84.0 headers at temp_boost
+   git clone --recursive https://github.com/merryhime/dynarmic.git temp_dynarmic
    ```
 
-2. **Configure and Build Minimal ARM32 Target**:
+2. Configure and build the ARM32-only target:
+
    ```powershell
    cmake -S temp_dynarmic -B build_dynarmic -G Ninja -DCMAKE_BUILD_TYPE=Release `
      "-DBOOST_ROOT=$PWD/temp_boost" `
      "-DBoost_INCLUDE_DIR=$PWD/temp_boost" `
      "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" `
      -DDYNARMIC_TESTS=OFF -DDYNARMIC_TARGET_ARM64=OFF -DDYNARMIC_ENABLE_DISASSEMBLER=OFF -DBUILD_SHARED_LIBS=OFF
+   ```
 
+   ```powershell
    cmake --build build_dynarmic --config Release
    ```
 
-3. **Merge Static Archives into a Fat Library**:
+3. Merge the static libraries into one:
+
    ```powershell
    New-Item -ItemType Directory -Force -Path third_party/dynarmic/lib/windows-x64 | Out-Null
 
@@ -147,16 +165,14 @@ Boost and Dynarmic sources are omitted from the repo to keep the directory lean.
    Remove-Item combine.mri
    ```
 
-4. **Stage Interface and Common Headers**:
+4. Copy the public headers, then delete the temporary folders:
+
    ```powershell
    New-Item -ItemType Directory -Force -Path third_party/dynarmic/include/dynarmic | Out-Null
-   Copy-Item -Recurse -Force temp_dynarmic/src/dynarmic/interface third_party/dynarmic/include/dynarmic/
-   Copy-Item -Recurse -Force temp_dynarmic/src/dynarmic/common third_party/dynarmic/include/dynarmic/
-   Copy-Item -Recurse -Force temp_dynarmic/src/dynarmic/frontend third_party/dynarmic/include/dynarmic/
-   Copy-Item -Recurse -Force temp_dynarmic/src/dynarmic/ir third_party/dynarmic/include/dynarmic/
+   foreach ($d in "interface", "common", "frontend", "ir") {
+       Copy-Item -Recurse -Force "temp_dynarmic/src/dynarmic/$d" third_party/dynarmic/include/dynarmic/
+   }
    Copy-Item -Recurse -Force temp_dynarmic/externals/mcl/include/mcl third_party/dynarmic/include/
-
-   # Strip implementation files from include directory
    Get-ChildItem -Path third_party/dynarmic/include -Recurse -Filter *.cpp | Remove-Item -Force
    Remove-Item -Recurse -Force temp_dynarmic, temp_boost, build_dynarmic
    ```

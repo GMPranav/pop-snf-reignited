@@ -1,5 +1,6 @@
 #include "bridge_jni.h"
 #include "bridge_libc.h"
+#include "common/languages.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,42 +24,12 @@ static int s_jni_debug_mode = 0;
 static uint32_t s_device_language_idx = 0;
 static char s_device_language_code[16] = "en";
 
-static const struct {
-    const char *code;
-    uint32_t id;
-} s_languages[] = {
-    {"en", 0},
-    {"fr", 1},
-    {"de", 2},
-    {"it", 3},
-    {"es", 4},
-    {"pt", 5},
-    {"ru", 6},
-    {"ja", 7},
-    {"zh", 8},
-    {"ko", 9},
-    {"ar", 10},
-    {"tr", 11},
-};
-
 void bridge_jni_set_language(const char *lang) {
-    if (!lang || !lang[0]) return;
-    for (size_t i = 0; i < sizeof(s_languages) / sizeof(s_languages[0]); ++i) {
-        if (_stricmp(lang, s_languages[i].code) == 0) {
-            s_device_language_idx = s_languages[i].id;
-            strncpy(s_device_language_code, s_languages[i].code, sizeof(s_device_language_code) - 1);
-            s_device_language_code[sizeof(s_device_language_code) - 1] = '\0';
-            return;
-        }
-    }
-}
-
-const char *bridge_jni_get_language(void) {
-    return s_device_language_code;
-}
-
-uint32_t bridge_jni_get_language_id(void) {
-    return s_device_language_idx;
+    int i = language_index(lang);
+    if (i < 0) return;
+    s_device_language_idx = g_supported_languages[i].engine_id;
+    strncpy(s_device_language_code, g_supported_languages[i].code, sizeof(s_device_language_code) - 1);
+    s_device_language_code[sizeof(s_device_language_code) - 1] = '\0';
 }
 
 void bridge_jni_set_debug_mode(int enabled) {
@@ -71,7 +42,7 @@ void bridge_jni_set_screen_size(int width, int height) {
 }
 
 /* -----------------------------------------------------------------------
- * Safe guest string allocator (60 KB ring buffer in [0x01FF0000, 0x01FFF000))
+ * Safe guest string allocator (60 KB ring buffer, GUEST_JNI_STRINGS_ADDR in the guest memory map)
  *
  * LIFETIME & CONCURRENCY INVARIANT:
  * Strings returned to guest code via JNI (e.g. GetStringUTFChars, system property
@@ -81,11 +52,11 @@ void bridge_jni_set_screen_size(int width, int height) {
  * ----------------------------------------------------------------------- */
 static uint32_t alloc_guest_string(elf32_image_t *img, const char *str) {
     if (!str) str = "";
-    static uint32_t s_scratch = 0x01FF0000u;
+    static uint32_t s_scratch = GUEST_JNI_STRINGS_ADDR;
     size_t len = strlen(str) + 1;
     uint32_t aligned_len = (uint32_t)((len + 3) & ~3u);
-    if (s_scratch + aligned_len >= 0x01FFF000u) {
-        s_scratch = 0x01FF0000u;
+    if (s_scratch + aligned_len >= GUEST_JNI_STRINGS_END) {
+        s_scratch = GUEST_JNI_STRINGS_ADDR;
     }
     uint32_t addr = s_scratch;
     memcpy(img->mem + addr, str, len);
@@ -655,10 +626,9 @@ static uint32_t wrap_jni_CallStaticFloatMethodV(elf32_image_t *img, uint32_t r0,
 static uint32_t wrap_jni_CallStaticDoubleMethodV(elf32_image_t *img, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3, uint32_t sp) {
     const jni_method_t *m = get_method(r2);
     const char *mname = m ? m->name : "?";
-    double ret_val = 5.0; /* Phone screen diagonal (< 7.0 inches -> selects iPhone 16:9 HUD layout) */
-    if (r2 == 7 || strcmp(mname, "GetDiagonalScreenSize") == 0) {
-        ret_val = 5.0;
-    }
+    /* The only double the engine asks for is GetDiagonalScreenSize: a phone sized diagonal (< 7 inches)
+     * selects the iPhone 16:9 HUD layout. */
+    double ret_val = 5.0;
     uint32_t parts[2];
     memcpy(parts, &ret_val, 8);
     g_guest_ret_r1 = parts[1];
@@ -907,7 +877,7 @@ void bridge_jni_setup(elf32_image_t *img) {
     uint32_t t_jni_unhandled        = elf32_add_trampoline(img, "jni_unhandled_slot");
 
     /* Initialize fake JavaVM (at FAKE_VM_ADDR) */
-    memset(img->mem + FAKE_VM_ADDR, 0, 0x1000);
+    memset(img->mem + FAKE_VM_ADDR, 0, FAKE_JNI_TABLE_SIZE);
     write32(img->mem + FAKE_VM_ADDR + 0x00, FAKE_VM_ADDR); // *vm = fake_vm
     for (uint32_t off = 4; off < 0x40; off += 4) {
         write32(img->mem + FAKE_VM_ADDR + off, t_jni_unhandled);
@@ -917,7 +887,7 @@ void bridge_jni_setup(elf32_image_t *img) {
     write32(img->mem + FAKE_VM_ADDR + 0x18, t_jvm_GetEnv); // GetEnv
 
     /* Initialize fake JNIEnv (at FAKE_ENV_ADDR) */
-    memset(img->mem + FAKE_ENV_ADDR, 0, 0x1000);
+    memset(img->mem + FAKE_ENV_ADDR, 0, FAKE_JNI_TABLE_SIZE);
     write32(img->mem + FAKE_ENV_ADDR + 0x00, FAKE_ENV_ADDR); // *env = fake_env
     // Pre-populate all slots with unhandled handler so any unexpected JNI call is safely caught & logged
     for (uint32_t off = 4; off < 0x400; off += 4) {

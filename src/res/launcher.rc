@@ -1,6 +1,12 @@
 #include <windows.h>
+#include "resource_ids.h"
 
 1 ICON "app_icon.ico"
+1 24 "app.manifest"
+
+IDR_LAUNCHER_HERO  RCDATA "../../assets/launcher/hero.jpg"
+IDR_LAUNCHER_LOGO  RCDATA "../../assets/launcher/logo.png"
+IDR_APP_ICON_PNG   RCDATA "app_icon.png"
 
 1 VERSIONINFO
 FILEVERSION     1,0,0,0

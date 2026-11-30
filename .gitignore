@@ -5,8 +5,14 @@
 /build_app/
 /build_dynarmic/
 
-# Portable toolchains - large binaries, fetched by setup script, never committed
-/tools/
+# tools/ holds the portable toolchain that setup.ps1 downloads (large binaries) and local scratch captures. Only the
+# utility scripts listed here are tracked: add new ones to this list.
+/tools/*
+!/tools/dump_elf_info.py
+!/tools/dump_symbols.py
+!/tools/phone_capture.py
+!/tools/record_level1.py
+!/tools/unpack_stk.py
 
 # Copyrighted game runtime + assets - never committed
 /game/
@@ -14,6 +20,7 @@
 
 # Copyrighted original platform dumps (APK/IPA/SMF/STK extracts) - never committed
 /ref_assets/
+*.apk
 
 # Generated test/diagnostic output
 /screenshots/
@@ -29,3 +36,6 @@ __pycache__/
 # scratch/: keep your own analysis scripts, exclude everything derived from
 # the copyrighted game (extracted textures, decrypted scripts) and build output
 /scratch/
+
+# Local assistant worktrees and settings
+/.claude/

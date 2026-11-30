@@ -1,6 +1,10 @@
 #include <windows.h>
+#include "resource_ids.h"
 
 1 ICON "app_icon.ico"
+1 24 "app.manifest"
+
+IDR_REIGNITED_LOGO RCDATA "../../assets/reignited_logo.dxt5"
 
 1 VERSIONINFO
 FILEVERSION     1,0,0,0

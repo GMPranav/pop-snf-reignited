@@ -1,0 +1,36 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    # Every commit must build and pass the unit tests from a fresh clone, with only what setup.ps1 downloads.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/w64devkit
+            tools/cmake
+            tools/ninja
+          key: toolchain-${{ hashFiles('setup.ps1') }}
+
+      - name: Set up toolchain
+        shell: powershell
+        run: .\setup.ps1
+
+      - name: Build and test (release)
+        shell: powershell
+        run: .\build.ps1 -test
+
+      - name: Build (debug)
+        shell: powershell
+        run: .\build.ps1 -debug -clean

@@ -4,15 +4,11 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "elf32_defs.h"
+#include "../runtime/guest_memory_map.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#define GUEST_TRAMPOLINE_BASE 0x00010000u
-#define GUEST_TRAMPOLINE_MAX  2048u
-#define GUEST_DATA_IMPORT_BASE 0x00030000u
-#define GUEST_DATA_IMPORT_MAX  64u
 
 typedef struct {
     char *name;
@@ -70,7 +66,7 @@ void elf32_image_destroy(elf32_image_t *img);
  * img->modules[] will dangle.
  *
  * To maintain a permanent reference across future module loads, store the
- * module index (img->module_count - 1, or via elf32_find_module_index()) and
+ * module index (img->module_count - 1) and
  * retrieve the pointer via elf32_get_module(), or cache mod->base.
  */
 elf32_module_t *elf32_load_module(elf32_image_t *img, const char *filepath, uint32_t preferred_base);
@@ -80,17 +76,11 @@ elf32_module_t *elf32_load_module(elf32_image_t *img, const char *filepath, uint
  * subsequent elf32_load_module() calls. */
 elf32_module_t *elf32_get_module(const elf32_image_t *img, uint32_t index);
 
-/* Find module index by file or library name. Returns -1 if not found. */
-int elf32_find_module_index(const elf32_image_t *img, const char *name);
-
 /* Find symbol address by name */
 uint32_t elf32_lookup_symbol(const elf32_image_t *img, const char *name);
 
 /* Register a trampoline name and get its virtual address */
 uint32_t elf32_add_trampoline(elf32_image_t *img, const char *name);
-
-/* Run .init_array constructors for a module */
-void elf32_call_init_array(elf32_image_t *img, elf32_module_t *mod, void (*call_fn)(uint32_t addr));
 
 #ifdef __cplusplus
 }
