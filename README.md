@@ -43,7 +43,7 @@ From a fresh clone, in PowerShell, with your APK at hand:
 ## Features
 
 - **Graphics**: 720p to 4K, borderless fullscreen, VSync or a frame rate limit, MSAA up to 8x, anisotropic filtering up to 16x, and graphics adapter selection on multi-GPU systems.
-- **Languages**: English, Spanish, French, German, Italian, Portuguese, Russian, Japanese, Chinese, Korean, Arabic and Turkish (launcher, `Language = es` in `config.ini`, or `--lang es`).
+- **Languages**: English, Spanish, French, German, Italian, Portuguese, Russian, Japanese, Chinese, Korean, Arabic and Turkish (launcher, `Language = es` in `config.ini`, or `--lang es`). Chinese text uses the Microsoft YaHei or SimSun font installed with Windows.
 - **Controls**: keyboard, mouse (buttons and wheel) and gamepad, all remappable. Rebinding a used input swaps the two; hold or double-tap `Escape` to bind `Escape` itself; `Ctrl+Z` / `Ctrl+Y` undo and redo.
 - **Soft-mods** (each optional): remove the mobile promo buttons, coin purchase items, social buttons and on-screen touch controls.
 - **Save data**: reset your progress from the launcher (a `.bak` copy is kept).

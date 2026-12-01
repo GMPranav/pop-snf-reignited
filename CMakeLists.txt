@@ -55,8 +55,9 @@ add_library(snf_common STATIC
 )
 target_link_libraries(snf_common PUBLIC ${SNF_SDL2_LIB} bcrypt advapi32)
 
-# Guest memory image: ELF loading, binary patching and the guest heap
+# Guest side: ELF loading, binary patching, the guest heap and Android's file system conventions
 add_library(snf_guest STATIC
+    src/bridge/android_fs.c
     src/elf32/elf32_loader.c
     src/engine/guest_patch.cpp
     src/bridge/guest_context.c

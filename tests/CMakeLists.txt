@@ -31,6 +31,7 @@ endfunction()
 
 set_source_files_properties("${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c" PROPERTIES COMPILE_OPTIONS -Wno-type-limits)
 
+snf_add_test(test_android_fs SOURCES test_android_fs.cpp LIBS snf_guest)
 snf_add_test(test_elf32_loader SOURCES test_elf32_loader.cpp LIBS snf_guest)
 snf_add_test(test_guest_heap SOURCES test_guest_heap.cpp LIBS snf_guest)
 snf_add_test(test_guest_patch SOURCES test_guest_patch.cpp LIBS snf_guest)

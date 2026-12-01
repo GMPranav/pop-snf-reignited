@@ -438,19 +438,6 @@ void sanitize_path(char *dst, const char *src, size_t max_len) {
     }
 }
 
-void fill_stat32(void *dst, int64_t size, uint32_t mode) {
-    memset(dst, 0, 128);
-    uint32_t size32 = (uint32_t)size;
-    uint32_t blksize = 4096;
-    uint32_t blocks = (uint32_t)((size + 511) / 512);
-
-    memcpy((uint8_t*)dst + 16, &mode, 4);       /* st_mode */
-    memcpy((uint8_t*)dst + 44, &size32, 4);     /* st_size (packed 32-bit offset 44 / 0x2C) */
-    memcpy((uint8_t*)dst + 48, &size, 8);       /* st_size (AAPCS 64-bit aligned offset 48 / 0x30) */
-    memcpy((uint8_t*)dst + 56, &blksize, 4);    /* st_blksize */
-    memcpy((uint8_t*)dst + 60, &blocks, 4);     /* st_blocks */
-}
-
 /* Helper: check if a path refers to S3DMain.stk */
 int path_is_stk(const char *path) {
     if (!path) return 0;

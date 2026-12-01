@@ -67,6 +67,17 @@ uint32_t wrap_fopen(elf32_image_t *img, uint32_t r0, uint32_t r1, uint32_t r2, u
     char path[PATH_MAX];
     sanitize_path(path, raw_path, sizeof(path));
 
+    /* --- Android system font: read a Windows font in its place --- */
+    const char *font = android_is_font_file(raw_path) && mode[0] == 'r' && !strchr(mode, '+')
+                           ? android_font_host_path() : NULL;
+    if (font) {
+        FILE *ff = fopen(font, mode);
+        if (!ff) return 0;
+        uint32_t fd = alloc_fd(ff);
+        if (!fd) fclose(ff);
+        return fd;
+    }
+
     /* --- Android .nomedia exclusion file: redirect to null device --- */
     if (is_nomedia_path(path, raw_path)) {
         FILE *nf = open_null_device(mode);
@@ -456,6 +467,8 @@ uint32_t wrap_stat(elf32_image_t *img, uint32_t r0, uint32_t r1, uint32_t r2, ui
     const char *raw_path = (const char*)G_PTR(r0);
     char path[PATH_MAX];
     sanitize_path(path, raw_path, sizeof(path));
+    const char *font = android_is_font_file(raw_path) ? android_font_host_path() : NULL;
+    if (font) snprintf(path, sizeof(path), "%s", font);
 
     if (is_nomedia_path(path, raw_path)) {
         return (uint32_t)-1;
@@ -665,6 +678,33 @@ uint32_t wrap_alphasort(elf32_image_t *img, uint32_t r0, uint32_t r1, uint32_t r
     return (uint32_t)strcoll(na, nb);
 }
 
+/* A guest struct dirent (280 bytes); 0 if the guest heap is full */
+static uint32_t guest_dirent(elf32_image_t *img, const char *name, uint8_t type) {
+    uint32_t entry_addr = guest_malloc(img, 280, g_guest_lr);
+    if (!entry_addr) return 0;
+    uint8_t *slot = img->mem + entry_addr;
+    memset(slot, 0, 280);
+    *(uint64_t*)(slot + 0) = 1;     // d_ino
+    *(int64_t*)(slot + 8) = 0;      // d_off
+    *(uint16_t*)(slot + 16) = 280;  // d_reclen
+    *(uint8_t*)(slot + 18) = type;  // d_type
+    memcpy(slot + 19, name, strnlen(name, 255)); /* the slot was zeroed */
+    return entry_addr;
+}
+
+/* Hands the guest its array of entry pointers, as scandir returns it */
+static uint32_t guest_namelist(elf32_image_t *img, uint32_t namelist_out, const uint32_t *entries, uint32_t count) {
+    uint32_t list_size = (count > 0 ? count : 1) * sizeof(uint32_t);
+    uint32_t list_addr = guest_malloc(img, list_size, g_guest_lr);
+    if (list_addr && count > 0) {
+        memcpy(img->mem + list_addr, entries, count * sizeof(uint32_t));
+    }
+    if (namelist_out) {
+        *(uint32_t*)(img->mem + namelist_out) = list_addr;
+    }
+    return count;
+}
+
 uint32_t wrap_scandir(elf32_image_t *img, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3, uint32_t sp) {
     if (!r0) {
         if (r1) *(uint32_t*)G_PTR(r1) = 0;
@@ -673,6 +713,12 @@ uint32_t wrap_scandir(elf32_image_t *img, uint32_t r0, uint32_t r1, uint32_t r2,
     const char *raw_path = (const char*)G_PTR(r0);
     char path[PATH_MAX];
     sanitize_path(path, raw_path, sizeof(path));
+
+    /* The engine lists Android's font folder to find the font it draws Chinese with */
+    if (android_is_font_dir(raw_path) && android_font_host_path()) {
+        uint32_t entry = guest_dirent(img, ANDROID_FONT_NAME, 8 /* DT_REG */);
+        return guest_namelist(img, r1, &entry, entry ? 1 : 0);
+    }
 
     DIR *d = opendir(path);
     if (!d) d = opendir(raw_path);
@@ -696,16 +742,6 @@ uint32_t wrap_scandir(elf32_image_t *img, uint32_t r0, uint32_t r1, uint32_t r2,
     while ((de = readdir(d)) != NULL) {
         if (!de->d_name[0]) continue;
 
-        // Allocate guest struct dirent (280 bytes)
-        uint32_t entry_addr = guest_malloc(img, 280, g_guest_lr);
-        if (!entry_addr) break;
-
-        uint8_t *slot = img->mem + entry_addr;
-        memset(slot, 0, 280);
-        *(uint64_t*)(slot + 0) = 1;     // d_ino
-        *(int64_t*)(slot + 8) = 0;      // d_off
-        *(uint16_t*)(slot + 16) = 280;  // d_reclen
-
         // Determine file type
         char full_entry_path[1024];
         snprintf(full_entry_path, sizeof(full_entry_path), "%s/%s", path, de->d_name);
@@ -715,8 +751,8 @@ uint32_t wrap_scandir(elf32_image_t *img, uint32_t r0, uint32_t r1, uint32_t r2,
             if (st.st_mode & _S_IFDIR) dtype = 4; // DT_DIR
             else if (st.st_mode & _S_IFREG) dtype = 8; // DT_REG
         }
-        *(uint8_t*)(slot + 18) = dtype;
-        memcpy(slot + 19, de->d_name, strnlen(de->d_name, 255)); /* the slot was zeroed */
+        uint32_t entry_addr = guest_dirent(img, de->d_name, dtype);
+        if (!entry_addr) break;
 
         if (count >= cap) {
             cap *= 2;
@@ -732,17 +768,8 @@ uint32_t wrap_scandir(elf32_image_t *img, uint32_t r0, uint32_t r1, uint32_t r2,
         qsort(entries, count, sizeof(uint32_t), scandir_alphasort_comparator);
     }
 
-    // Allocate namelist array in guest memory
-    uint32_t list_size = (count > 0 ? count : 1) * sizeof(uint32_t);
-    uint32_t list_addr = guest_malloc(img, list_size, g_guest_lr);
-    if (list_addr && count > 0) {
-        memcpy(img->mem + list_addr, entries, count * sizeof(uint32_t));
-    }
+    guest_namelist(img, r1, entries, count);
     free(entries);
-
-    if (r1) {
-        *(uint32_t*)G_PTR(r1) = list_addr;
-    }
 
     if (s_libc_debug_mode) {
         fprintf(stderr, "[TRANSLATOR LIBC] scandir completed '%s': found %u entries\n", path, count);

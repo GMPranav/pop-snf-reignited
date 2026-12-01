@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include "android_fs.h"
 #include "bridge_libc.h"
 
 #ifdef _WIN32
@@ -77,7 +78,6 @@ FILE *get_fd(elf32_image_t *img, uint32_t fd);
 void free_fd(uint32_t fd);
 
 void sanitize_path(char *dst, const char *src, size_t max_len);
-void fill_stat32(void *dst, int64_t size, uint32_t mode);
 int is_nomedia_path(const char *path, const char *raw_path);
 int is_temp_vfs_path(const char *path, const char *raw_path);
 FILE *open_null_device(const char *mode);

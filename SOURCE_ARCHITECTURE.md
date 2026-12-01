@@ -46,6 +46,7 @@ Guest execution is single-threaded and not re-entrant: a bridge function must no
 | File | Responsibility |
 | :--- | :--- |
 | `bridge_libc.c` | Name to handler table for libc, time, process and stubbed calls |
+| `android_fs.c` | Android conventions: the layout of `struct stat`, and the system font folder, served from a Windows font |
 | `guest_context.c` | Registers of the current call, debug switch, scene context for diagnostics |
 | `guest_heap.c` | `malloc` family: segregated free lists with boundary-tag coalescing; leak and churn reports |
 | `vfs_stk.c` | File handles: real files, virtual `S3DMain.stk` handles, in-memory temporary files, path mapping |
