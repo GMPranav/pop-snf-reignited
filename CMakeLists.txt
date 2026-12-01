@@ -112,6 +112,7 @@ add_executable(PoPSnF_Reignited
     src/host/watchdog.cpp
     src/host/win32_platform.cpp
     src/runtime/dynarmic_host.cpp
+    src/mods/potion_counter.cpp
     src/mods/soft_mods.cpp
     src/mods/soft_mod_patches.cpp
     src/bridge/bridge_gles.c

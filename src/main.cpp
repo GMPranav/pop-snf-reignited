@@ -164,7 +164,8 @@ static bool run_engine_frame(Engine &engine, SDL_Window *window, Watchdog &watch
     // Diagnostics (leaks, missing assets, performance spikes) are stamped with "where in the game" they happened
     bridge_libc_set_scene_context(state.p0_scene, state.game, state.ce_state, (uint32_t)s_frame);
     perf_set_scene(state.p0_scene, state.ce_state);
-    soft_mods_apply_hud(engine.img, state.p0 ? state.p0_hud : 0, state.p0 ? state.p0_scene : 0);
+    soft_mods_apply_hud(engine.img, state.p0 ? state.p0_hud : 0, state.p0 ? state.p0_scene : 0,
+                        (float)g_video.render_w / (float)g_video.render_h);
     engine_report_telemetry(state, s_frame, result, passed);
     if (engine_apply_frame_fixups(engine, state, s_frame)) return false;
 

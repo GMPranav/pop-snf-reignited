@@ -23,10 +23,29 @@ struct WheelPulse {
     int frames_remaining;
 };
 std::vector<WheelPulse> s_wheel_pulses;
+bool s_potion_press_taken = false; /* the current press was answered here, so its release is ignored too */
+
+/* Every bound action goes through here. In gameplay the engine's own handling of the potion key drinks twice (when it
+ * goes down and again when it comes up), so a press sends the event of the on-screen potion button instead. Menus,
+ * where the same key means "next tab", get the key. */
+void send_action(Engine &engine, int keycode, bool down) {
+    if (keycode == AKEYCODE_BUTTON_R1) {
+        if (down && soft_mods_is_in_gameplay()) {
+            s_potion_press_taken = true;
+            engine_send_ai_event(engine, "aiPlayerManager", "onDrinkPotion");
+            return;
+        }
+        if (!down && s_potion_press_taken) {
+            s_potion_press_taken = false;
+            return;
+        }
+    }
+    engine_send_key(engine, keycode, down);
+}
 
 void send_pad_button(Engine &engine, int button, bool down) {
     int key = action_for_pad_button(g_config, button);
-    if (key != AKEYCODE_NONE) engine_send_key(engine, key, down);
+    if (key != AKEYCODE_NONE) send_action(engine, key, down);
 }
 
 /* One half of an analog stick, with hysteresis: pressed beyond +-0.5, released inside 0.2 */
@@ -60,7 +79,7 @@ void handle_key(Engine &engine, const SDL_KeyboardEvent &key) {
 
     int action = action_for_bind(g_config, sc);
     if (action != AKEYCODE_NONE) {
-        engine_send_key(engine, action, down);
+        send_action(engine, action, down);
     } else if (down && (sc == SDL_SCANCODE_F12 || sc == SDL_SCANCODE_PRINTSCREEN)) {
         static int s_count = 0;
         char name[128];
@@ -94,7 +113,7 @@ void handle_wheel(Engine &engine, const SDL_MouseWheelEvent &wheel) {
             return;
         }
     }
-    engine_send_key(engine, action, true);
+    send_action(engine, action, true);
     s_wheel_pulses.push_back({ action, WHEEL_PULSE_FRAMES });
 }
 
@@ -114,11 +133,11 @@ void handle_mouse_button(Engine &engine, const SDL_MouseButtonEvent &button) {
     // Back / Pause stay usable from the mouse in menus (e.g. to unpause).
     const bool always_allowed = (action == AKEYCODE_BACK || action == AKEYCODE_BUTTON_START);
     if (action != AKEYCODE_NONE && down && (soft_mods_is_in_gameplay() || always_allowed)) {
-        engine_send_key(engine, action, true);
+        send_action(engine, action, true);
         s_active_mouse_key = action;
     } else if (action != AKEYCODE_NONE && !down && s_active_mouse_key == action) {
         // Release is always paired with its press, even if gameplay state changed meanwhile
-        engine_send_key(engine, action, false);
+        send_action(engine, action, false);
         s_active_mouse_key = 0;
     }
 
@@ -216,7 +235,7 @@ void input_handle_event(Engine &engine, const SDL_Event &event) {
 void input_update(Engine &engine) {
     for (size_t i = 0; i < s_wheel_pulses.size(); ) {
         if (--s_wheel_pulses[i].frames_remaining <= 0) {
-            engine_send_key(engine, s_wheel_pulses[i].keycode, false);
+            send_action(engine, s_wheel_pulses[i].keycode, false);
             s_wheel_pulses.erase(s_wheel_pulses.begin() + i);
         } else {
             ++i;

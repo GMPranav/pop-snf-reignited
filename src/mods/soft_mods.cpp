@@ -1,6 +1,7 @@
 #include "soft_mods.h"
 #include "soft_mod_patches.h"
 #include "hud_tree.h"
+#include "potion_counter.h"
 #include "common/resources.h"
 #include "engine/engine_layout.h"
 #include "runtime/guest_memory_map.h"
@@ -235,13 +236,13 @@ static void mod_clean_level_complete_apply(elf32_image_t *img, const HudTree &tr
 
 // ---------------------------------------------------------------------------
 // Soft-Mod: Clean Touch Controls
-// Hides the on-screen touch buttons during gameplay. Keyboard and gamepad controls are unaffected.
+// Hides the on-screen touch buttons during gameplay, keeping the potion count (see potion_counter.h). Keyboard and
+// gamepad controls are unaffected.
 // ---------------------------------------------------------------------------
 
 static void mod_clean_touch_hud_apply(elf32_image_t *img, const HudTree &tree) {
-    static const char *const hidden[] = { "Controls.Potion", "Controls.RS_RT", "Controls.Shield", "Controls.WalkButtonBlink",
-                                          "Controls.Joystick", "Controls.StickThumb", "Controls.ButtonA", "Controls.ButtonB",
-                                          "RS_RT" };
+    static const char *const hidden[] = { "Controls.Shield", "Controls.WalkButtonBlink", "Controls.Joystick",
+                                          "Controls.StickThumb", "Controls.ButtonA", "Controls.ButtonB", "RS_RT" };
     static const char *const hidden_in_small_trees[] = { "Potion", "potion", "Shield", "shield" };
     static HudTree s_seen;
     static HudElementList<32> s_hide;
@@ -256,6 +257,7 @@ static void mod_clean_touch_hud_apply(elf32_image_t *img, const HudTree &tree) {
         s_hide.clear();
         const bool small = tree.count < 50;
         hud_tree_for_each(img, tree, [img, small](const char *tag, uint32_t element) {
+            if (potion_counter_owns(tag)) return true;
             if (tag_contains_any(tag, hidden) || (small && tag_contains_any(tag, hidden_in_small_trees))) {
                 s_hide.add(img, element);
             }
@@ -333,7 +335,7 @@ static bool evaluate_gameplay_state(const elf32_image_t *img, uint32_t p0_scene)
     return in_gameplay;
 }
 
-void soft_mods_apply_hud(elf32_image_t *img, uint32_t p0_hud, uint32_t p0_scene) {
+void soft_mods_apply_hud(elf32_image_t *img, uint32_t p0_hud, uint32_t p0_scene, float screen_aspect) {
     s_is_in_gameplay = img && img->mem && evaluate_gameplay_state(img, p0_scene);
 
     HudTree tree;
@@ -342,7 +344,10 @@ void soft_mods_apply_hud(elf32_image_t *img, uint32_t p0_hud, uint32_t p0_scene)
     if (s_config.clean_main_menu) mod_clean_main_menu_apply(img, tree);
     if (s_config.clean_shop) mod_clean_shop_apply(img, tree);
     if (s_config.clean_level_complete) mod_clean_level_complete_apply(img, tree);
-    if (s_config.clean_touch_hud) mod_clean_touch_hud_apply(img, tree);
+    if (s_config.clean_touch_hud) {
+        mod_clean_touch_hud_apply(img, tree);
+        potion_counter_apply(img, tree, screen_aspect);
+    }
 }
 
 // ---------------------------------------------------------------------------

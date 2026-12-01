@@ -388,7 +388,7 @@ static void draw_mods_tab(GameConfig &temp_cfg) {
         "Removes Facebook social buttons, level end share cards, the Friends menu in Extras, and Achievement share icons for an authentic PC experience.");
     mod_option("Clean Touch Controls (Hide on-screen touch buttons)", &temp_cfg.mod_clean_touch_hud,
         "Hides all on-screen touch buttons (joystick, action, potion, stealth walk) during gameplay.",
-        "Removes all floating on-screen mobile touch controls during gameplay for an uncluttered PC display. Keyboard and gamepad controls remain fully functional.");
+        "Removes all floating on-screen mobile touch controls during gameplay for an uncluttered PC display. The potion count moves under the coin counter. Keyboard and gamepad controls remain fully functional.");
 }
 
 static void draw_save_tab() {
